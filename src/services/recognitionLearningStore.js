@@ -36,6 +36,42 @@ export function recordRecognitionCorrection(food, nextName) {
   }]);
 }
 
+// 2026-11-28: 위 recordRecognitionCorrection()이 "AI가 뭐라고 했는데 사람이 뭐로 고쳤는지"를
+// 계속 기록만 하고, 지금까지 이 기록을 다시 읽어서 쓰는 코드가 없었음(쌓이기만 하고 방치).
+// 이 함수로 "같은 이름을 AI가 반복해서 잘못 인식하고, 사람이 매번 같은 이름으로 고치는 패턴"을
+// 찾아서 돌려준다 — 추가 AI 호출 없이(기기 로컬 기록만 사용) 같은 실수를 반복 안 하게 하는 용도.
+// 기기별 로컬 저장이라 다른 기기에서는 학습 효과가 안 이어짐(센터 전체 공유는 서버 저장이
+// 필요해서 범위 밖 — 필요하면 별도로).
+const MIN_LEARNED_CORRECTION_OCCURRENCES = 2; // 1번의 우연한 오타성 수정으로 엉뚱하게 자동 적용되는 것 방지
+
+export function getLearnedCorrection(recognizedName) {
+  const key = normalize(recognizedName);
+  if (!key) return null;
+
+  const matches = readLearningEvents().filter(
+    (event) => event.type === 'correction' && normalize(event.recognizedName) === key,
+  );
+  if (!matches.length) return null;
+
+  const tally = new Map(); // 실제 고친 이름(원문 표시용) -> 횟수
+  for (const event of matches) {
+    const correctedName = String(event.correctedName || '').trim();
+    if (!correctedName) continue;
+    tally.set(correctedName, (tally.get(correctedName) || 0) + 1);
+  }
+
+  let bestName = '';
+  let bestCount = 0;
+  for (const [name, count] of tally.entries()) {
+    if (count > bestCount) {
+      bestName = name;
+      bestCount = count;
+    }
+  }
+  if (bestCount < MIN_LEARNED_CORRECTION_OCCURRENCES) return null;
+  return { correctedName: bestName, occurrences: bestCount, totalCorrections: matches.length };
+}
+
 export function readRecognitionLearningSummary() {
   const events = readLearningEvents();
   const observations = events.filter((event) => event.type === 'observation');
