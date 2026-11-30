@@ -83,7 +83,14 @@ export async function onRequestPost({ request, env }) {
     }, 502);
   }
 
-  if ((!Array.isArray(parsed?.foods) || !parsed.foods.length) && env.OPENAI_API_KEY) {
+  const parsedFoods = Array.isArray(parsed?.foods) ? parsed.foods : [];
+  // 2026-11-28: 기존에는 무료 모델이 "0개"를 찾았을 때만 유료(OpenAI)로 넘어갔음. 요청으로
+  // "애매한 인식"도 정밀 재확인하게 넓힘 — 찾은 음식이 있어도 전부 confidence 0.6 미만이면
+  // (사진 전체가 애매했던 경우) 한 번 더 확인함. 일부 항목 1개만 애매하고 나머지는 확실한
+  // 경우까지 넘기면 비용이 커지므로, "전부 다 애매했던" 경우로만 한정함.
+  const hasOnlyLowConfidenceFoods = parsedFoods.length > 0 && !parsedFoods.some((food) => Number(food?.confidence || 0) >= 0.6);
+
+  if ((!parsedFoods.length || hasOnlyLowConfidenceFoods) && env.OPENAI_API_KEY) {
     const response = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: {

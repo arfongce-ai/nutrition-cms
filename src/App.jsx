@@ -10,7 +10,7 @@ import {
 } from './services/nutritionEngine';
 import { OFFICIAL_BRAND_FOODS, findOfficialBrandFood, findOfficialNutritionSources } from './services/officialNutritionSources';
 import { findOfficialProductFood, findOfficialProductSources, searchOfficialProductFoods } from './services/officialProductDatabase';
-import { recordRecognitionCorrection, recordRecognitionObservation } from './services/recognitionLearningStore';
+import { recordRecognitionCorrection, recordRecognitionObservation, getLearnedCorrection } from './services/recognitionLearningStore';
 import { assessMeasurementConfidence, TRUST_TIER_LABEL } from './services/measurementConfidence';
 import { detectBarcodeFromCanvas } from './services/barcodeScanner';
 import FeedbackSheet from './FeedbackSheet.jsx';
@@ -1100,12 +1100,17 @@ export default function App() {
           <video
             id="camera-video"
             ref={videoRef}
-            className={`absolute inset-0 h-full w-full object-cover ${cameraReady ? 'block' : 'hidden'}`}
+            // 2026-11-28: object-cover는 화면을 꽉 채우려고 카메라가 실제로 보는 화면보다
+            // 좁게 잘라서(비율이 안 맞으면 잘림) 보여줬음 — 이게 "자동확대"처럼 보여서
+            // 음식 전체를 프레임에 담기 어렵다는 지적이 있었음. object-contain으로 바꿔서
+            // 카메라가 실제로 보는 전체 화면을 자르지 않고 그대로 보여주도록 함(화면 비율이
+            // 안 맞으면 위아래에 검은 여백이 생길 수 있음 — 잘리는 것보다 안전한 쪽).
+            className={`absolute inset-0 h-full w-full bg-black object-contain ${cameraReady ? 'block' : 'hidden'}`}
             autoPlay
             playsInline
             muted
           />
-          <canvas ref={fallbackCanvasRef} width="900" height="1200" className={`absolute inset-0 h-full w-full object-cover ${cameraReady ? 'hidden' : 'block'}`} />
+          <canvas ref={fallbackCanvasRef} width="900" height="1200" className={`absolute inset-0 h-full w-full object-contain bg-black ${cameraReady ? 'hidden' : 'block'}`} />
           <canvas ref={canvasRef} className="hidden" />
 
           <div className="camera-meal-header"><div><strong>몸가짐</strong><small>1 사진 찍기 → 2 확인 → 3 저장</small></div><label className="camera-photo-button">사진 고르기<input type="file" accept="image/*" multiple className="sr-only" aria-label="음식 사진 고르기" onChange={handlePhotoUpload} /></label></div>
@@ -3682,16 +3687,23 @@ function showAiQuotaWarning() {
 }
 
 async function createVisionFoodItem(recognition, provider) {
-  const normalizedName = normalizeLookupText(recognition.name);
-  const localCandidates = createNutritionSearchCandidates(recognition.name);
+  // 2026-11-28: 이 센터에서 AI가 반복해서 틀리는 이름을 대표님/회원이 매번 같은 이름으로
+  // 고친 적이 있으면(최소 2번 이상, recognitionLearningStore.js의 기기별 로컬 기록) 그 이름을
+  // 먼저 적용한다. 추가 AI 호출 없이(로컬 기록만 사용) 같은 실수를 반복 안 하게 하는 용도 —
+  // 그래도 requiresConfirmation은 그대로 둬서 최종 확인은 사람이 하게 한다("AI가 바로 확정
+  // 판정하지 않는다" 설계 원칙 유지).
+  const learned = getLearnedCorrection(recognition.name);
+  const effectiveName = learned?.correctedName || recognition.name;
+  const normalizedName = normalizeLookupText(effectiveName);
+  const localCandidates = createNutritionSearchCandidates(effectiveName);
   const exactLocalCandidates = localCandidates.filter((item) => normalizeLookupText(item.name) === normalizedName);
   const trustedLocalCandidate = exactLocalCandidates[0];
-  const query = [recognition.brand, recognition.name].filter(Boolean).join(' ');
+  const query = [recognition.brand, effectiveName].filter(Boolean).join(' ');
   let remoteCandidates = [];
   if (!trustedLocalCandidate) {
     remoteCandidates = await searchNutritionCandidatesCached(query);
     if (!remoteCandidates.length && recognition.brand) {
-      remoteCandidates = await searchNutritionCandidatesCached(recognition.name);
+      remoteCandidates = await searchNutritionCandidatesCached(effectiveName);
     }
   }
   const candidates = uniqueCandidates([
@@ -3700,13 +3712,13 @@ async function createVisionFoodItem(recognition, provider) {
     ...remoteCandidates,
     ...localCandidates.filter((item) => item !== trustedLocalCandidate && !exactLocalCandidates.includes(item)),
   ]);
-  const candidate = candidates.find((item) => sameFoodName(item.name, recognition.name));
+  const candidate = candidates.find((item) => sameFoodName(item.name, effectiveName));
   const grams = String(Number(recognition.estimatedGrams) || Number(candidate?.grams) || 100);
   return {
     ...createEmptyFoodItem(),
-    name: candidate?.name || recognition.name,
+    name: candidate?.name || effectiveName,
     englishName: recognition.englishName || '',
-    recognizedName: candidate?.name || recognition.name,
+    recognizedName: candidate?.name || effectiveName,
     position: normalizeFoodPosition(recognition.position),
     grams,
     estimated: true,
@@ -3714,7 +3726,9 @@ async function createVisionFoodItem(recognition, provider) {
     nameConfirmed: false,
     portionSource: Number(recognition.estimatedGrams) > 0 ? 'photo' : 'standard',
     portionConfirmed: false,
-    visualReason: '사진에서 찾은 후보예요. 음식 이름과 먹은 양을 확인해 주세요.',
+    visualReason: learned
+      ? `사진에서는 "${recognition.name}"로 인식됐지만, 이전에 "${learned.correctedName}"로 자주 고치셔서 자동 반영했어요. 맞는지 확인해 주세요.`
+      : '사진에서 찾은 후보예요. 음식 이름과 먹은 양을 확인해 주세요.',
     confidenceScore: Number(recognition.confidence),
     recognitionSource: provider || 'ai-vision',
     quantity: Number(recognition.quantity || 0) || '',
