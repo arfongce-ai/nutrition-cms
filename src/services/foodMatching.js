@@ -79,6 +79,8 @@ export function rankFoodCandidates(candidates, query) {
       // 영양정보가 실제로 있는 후보를, 이름만 같은 빈 후보보다 조금 우선한다.
       if (candidate.nutrients) score += 5;
       if (candidate.official) score += 3;
+      // 사용자가 직접 등록한 음식은 본인이 확인한 숫자라 같은 이름이면 공식 후보보다 우선한다.
+      if (candidate.kind === 'custom-food') score += 10;
       return { candidate, index, score, length: name.length };
     })
     .sort((a, b) => b.score - a.score || a.length - b.length || a.index - b.index)
