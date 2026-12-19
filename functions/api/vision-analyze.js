@@ -39,7 +39,7 @@ export async function onRequestPost({ request, env }) {
           {
             role: 'user',
             content: [
-              { type: 'text', text: createFallbackRecognitionPrompt() },
+              { type: 'text', text: createRecognitionPrompt() },
               { type: 'image_url', image_url: { url: image } },
             ],
           },
@@ -62,6 +62,33 @@ export async function onRequestPost({ request, env }) {
   }
 
   let parsed = parseJsonObject(outputText);
+
+  // 응답은 왔는데 JSON 파싱이 깨진 경우에만 무료 모델로 1회 재시도한다.
+  // (음식이 정말 없어서 빈 배열인 경우까지 재시도하면 무료 한도만 두 배로 쓴다.)
+  if (env.AI && outputText && !parsed && !quotaExceeded) {
+    try {
+      const retry = await env.AI.run('@cf/google/gemma-4-26b-a4b-it', {
+        messages: [
+          { role: 'system', content: '당신은 음식 사진 분석기입니다. 설명 없이 유효한 JSON 객체만 반환합니다.' },
+          { role: 'user', content: [
+            { type: 'text', text: createRecognitionPrompt() },
+            { type: 'image_url', image_url: { url: image } },
+          ] },
+        ],
+        max_completion_tokens: 2200,
+        reasoning_effort: 'low',
+        chat_template_kwargs: { enable_thinking: false },
+        temperature: 0,
+        response_format: { type: 'json_object' },
+      });
+      const retryText = extractWorkersAiText(retry);
+      const retryParsed = parseJsonObject(retryText);
+      if (retryParsed) { outputText = retryText; parsed = retryParsed; provider = 'cloudflare-gemma-fast'; }
+    } catch (error) {
+      quotaExceeded = quotaExceeded || isAiQuotaError(error);
+      console.error('Cloudflare Gemma vision retry failed', error);
+    }
+  }
 
   if (!outputText && quotaExceeded && !env.OPENAI_API_KEY) {
     return json({
@@ -136,53 +163,8 @@ export async function onRequestPost({ request, env }) {
   }
 
   parsed = parsed || parseJsonObject(outputText);
-  const foods = Array.isArray(parsed?.foods)
-    ? parsed.foods
-        .map((food) => ({
-          name: String(food?.name || '').trim(),
-          brand: String(food?.brand || '').trim(),
-          englishName: String(food?.englishName || '').trim().slice(0, 100),
-          confidence: Math.min(
-            provider.startsWith('cloudflare-gemma') ? 0.82 : 1,
-            clamp(Number(food?.confidence || 0), 0, 1),
-          ),
-          estimatedGrams: clamp(Number(food?.estimatedGrams || 0), 0, 5000),
-          quantity: clamp(Math.round(Number(food?.quantity || 0)), 0, 100),
-          unitLabel: normalizeUnitLabel(food?.unitLabel),
-          foodType: normalizeFoodType(food?.foodType),
-          position: normalizePosition(food?.position),
-        }))
-        // 2026-11-14: 촬영한 음식이 전부 후보로 뜨지 않는다는 지적(한정식처럼 반찬이 많은 사진에서
-        // 8개 넘는 음식이 통째로 잘림, confidence가 0.55를 살짝 밑도는 반찬은 아예 후보 목록에서
-        // 사라짐)에 따라 완화함. 어차피 모든 후보는 App.jsx에서 requiresConfirmation:true로
-        // 처리되어 대표님/회원이 직접 확인·수정해야 저장되므로, 문턱을 낮춰도 잘못된 값이 그대로
-        // 저장되는 위험은 없음 — "AI 측정값 + 신뢰도 + 확인"을 같이 보여주는 설계 원칙 그대로 유지.
-        .filter((food) => food.name && food.confidence >= 0.4 && !isNonEdibleFoodName(food.name))
-        .slice(0, 15)
-    : [];
-
+  const foods = normalizeVisionFoods(parsed?.foods, provider);
   return json({ ok: true, provider, foods, reason: String(parsed?.reason || '').slice(0, 200) });
-}
-
-function createFallbackRecognitionPrompt(observation = '') {
-  // 2026-11-14: 이 프롬프트가 실제로는 "1차"가 아니라 유일하게 호출되는 비전 프롬프트입니다
-  // (onRequestPost에서 인자 없이 호출되어 observation은 항상 빈 문자열 — "1차 모델이 실패했다"는
-  // 문구가 매번 거짓으로 찍히고 있었음, 모델에게 혼란만 주는 죽은 분기라 정리함). 완성도·저신뢰
-  // 항목 포함 안내는 createRecognitionPrompt()와 맞춰서 동일하게 추가함.
-  // (같은 날 추가 정리: 이 2단계 설계의 1단계였던 createShortRecognitionPrompt()·
-  // createNormalizationPrompt()는 onRequestPost 어디서도 더 이상 호출되지 않는 죽은 코드라
-  // 삭제함 — 실제로 동작하는 프롬프트는 이 함수와 createRecognitionPrompt() 둘뿐.)
-  return [
-    '각 음식의 사진 내 중심 위치를 position:{"x":0.5,"y":0.5}로 반환하세요. x는 왼쪽0~오른쪽1, y는 위0~아래1이며 위치가 불명확하면 null입니다.',
-    observation && !/^none\.?$/i.test(observation) ? `참고 관찰: ${observation.slice(0, 500)}` : '',
-    '사진에 실제로 보이는 음식과 음료를 밥·국·김치·고기·계란·나물 등 항목별로 분리하고, 반찬이 많으면(한식 한 상 등) 최대 15가지까지 가능한 한 빠짐없이 반환하세요. 식기, 포장, 배경은 제외하세요. 껍질·껍데기·뼈·꼭지 등 먹지 않는 부분은 음식 항목으로 반환하지 마세요. 먹는 부분만 반환하세요.',
-    '캔 음료, 스테이크, 도넛처럼 일반적인 음식도 반드시 반환하고, 상표나 제품명이 글자로 선명하게 보일 때만 brand와 정확한 이름에 반영하세요.',
-    '같은 도넛이나 과일이 여러 개 보이면 직접 세어 quantity에 전체 개수를 넣고 estimatedGrams에는 전체 중량을 넣으세요.',
-    '메인 음식뿐 아니라 옥수수, 버터, 김치처럼 실제 섭취하는 곁들임도 별도 항목으로 반환하세요. 소스 그릇은 내용물을 확실히 알 때만 포함하세요.',
-    '정확한 이름이나 브랜드를 모르더라도 음식 종류가 보이면 생략하지 말고 일반 음식명과 0.4 이상의 confidence로 반드시 후보를 반환하세요. 일부만 보이거나 확신이 낮아도 낮은 confidence로라도 포함하세요.',
-    '양을 판단할 근거가 없으면 estimatedGrams는 0으로 반환하세요. 일반 1인분 무게를 임의로 넣지 마세요.',
-    'JSON 형식: {"foods":[{"name":"한국어 음식명","englishName":"English name","brand":"","confidence":0.65,"estimatedGrams":100,"quantity":1,"unitLabel":"개","foodType":"meal"}],"reason":"사진에서 확인한 짧은 근거"}',
-  ].filter(Boolean).join('\n');
 }
 
 function createRecognitionPrompt() {
@@ -202,6 +184,9 @@ function createRecognitionPrompt() {
     '제품 글자가 선명하면 제품명과 브랜드를 사용하고, 손·식기·테이블·배경은 제외하세요. 껍질·껍데기·뼈·꼭지 등 먹지 않는 부분은 음식 항목으로 반환하지 마세요.',
     '음식 자체가 전혀 보이지 않을 때만 foods를 빈 배열로 반환하세요. 설명이나 분석 과정은 출력하지 마세요.',
     '유사 사진 검색을 위해 englishName에는 일반적인 영어 음식명 또는 제품명을 짧게 기록하세요.',
+    '같은 음식이 여러 그릇·조각으로 나뉘어 보이면 항목을 나누지 말고 하나로 합쳐 quantity와 estimatedGrams에 합계를 넣으세요. 서로 다른 음식만 별도 항목으로 반환하세요.',
+    'quantity가 2 이상이면 estimatedGrams는 1개 무게가 아니라 전체 합계여야 합니다. 낱개 음식(과일·계란·도넛 등)은 개당 무게에 개수를 곱한 값과 크게 어긋나지 않게 하세요.',
+    '김치와 깍두기, 된장찌개와 김치찌개, 삶은 계란과 계란프라이처럼 비슷해 보이는 음식은 색·형태·그릇 근거가 있을 때만 구분하고, 근거가 약하면 더 일반적인 이름과 낮은 confidence로 반환하세요.',
     '반드시 JSON만 반환하세요: {"foods":[{"name":"한국어 음식명","englishName":"English food name","brand":"브랜드 또는 빈 문자열","confidence":0부터1,"estimatedGrams":숫자,"quantity":숫자,"unitLabel":"개","foodType":"fruit"}],"reason":"짧은 근거"}',
   ].join('\n');
 }
@@ -273,7 +258,62 @@ function json(body, status = 200) {
 }
 
 const NON_EDIBLE_TERMS = ['껍질', '껍데기', '뼈', '꼭지', '포장지', '비닐', '접시', '그릇', '수저', '젓가락', '빨대'];
+// 비가식 단어가 들어 있어도 실제 음식인 이름 (뼈해장국 등). 클라이언트 foodMatching.js와 같은 예외.
+const EDIBLE_NAME_EXCEPTIONS = ['뼈해장국', '씨앗호떡', '포장마차', '뼈없는', '껍질째'];
 function isNonEdibleFoodName(name) {
   const normalized = String(name || '').replace(/\s/g, '');
+  if (EDIBLE_NAME_EXCEPTIONS.some((term) => normalized.includes(term))) return false;
   return NON_EDIBLE_TERMS.some((term) => normalized.includes(term));
+}
+
+function normalizeVisionNameKey(name, brand) {
+  const canonical = String(name || '').toLowerCase().normalize('NFKC').replace(/[^0-9a-z가-힣]/g, '').replace(/달걀/g, '계란');
+  return `${String(brand || '').trim().toLowerCase()}|${canonical}`;
+}
+
+// 모델 원본 foods를 정리한다: 중복 병합, 신뢰도순 정렬, 수량-중량 모순 완화.
+// 모든 후보는 어차피 사람이 확인해야 저장되므로, 여기서 버리는 건 명백한 중복·비가식뿐이다.
+export function normalizeVisionFoods(rawFoods, provider = '') {
+  const maxConfidence = String(provider).startsWith('cloudflare-gemma') ? 0.82 : 1;
+  const mapped = (Array.isArray(rawFoods) ? rawFoods : [])
+    .map((food) => ({
+      name: String(food?.name || '').trim(),
+      brand: String(food?.brand || '').trim(),
+      englishName: String(food?.englishName || '').trim().slice(0, 100),
+      confidence: Math.min(maxConfidence, clamp(Number(food?.confidence || 0), 0, 1)),
+      estimatedGrams: clamp(Number(food?.estimatedGrams || 0), 0, 5000),
+      quantity: clamp(Math.round(Number(food?.quantity || 0)), 0, 100),
+      unitLabel: normalizeUnitLabel(food?.unitLabel),
+      foodType: normalizeFoodType(food?.foodType),
+      position: normalizePosition(food?.position),
+    }))
+    // 문턱 0.4 유지: 후보는 사람이 확인·수정해야 저장되므로 낮춰도 잘못된 값이 그대로 저장되지 않는다.
+    .filter((food) => food.name && food.confidence >= 0.4 && !isNonEdibleFoodName(food.name));
+
+  const byKey = new Map();
+  for (const food of mapped) {
+    const key = normalizeVisionNameKey(food.name, food.brand);
+    const existing = byKey.get(key);
+    if (!existing) { byKey.set(key, { ...food }); continue; }
+    // 같은 음식이 두 항목으로 쪼개져 오면 합친다 (반찬 그릇이 여러 개인 경우 등).
+    existing.quantity = clamp(existing.quantity + food.quantity, 0, 100);
+    existing.estimatedGrams = clamp(existing.estimatedGrams + food.estimatedGrams, 0, 5000);
+    existing.confidence = Math.max(existing.confidence, food.confidence);
+    existing.position = existing.position || food.position;
+    existing.englishName = existing.englishName || food.englishName;
+    existing.unitLabel = existing.unitLabel || food.unitLabel;
+    existing.foodType = existing.foodType || food.foodType;
+  }
+
+  return [...byKey.values()]
+    .map((food) => {
+      // 수량은 많은데 전체 중량이 개당 5g도 안 되면 1개 무게를 합계로 잘못 준 경우로 보고
+      // 중량을 비워(0) 클라이언트가 표준 분량으로 대체하게 한다. 틀린 숫자를 그대로 쓰지 않는다.
+      if (food.quantity >= 2 && food.estimatedGrams > 0 && food.estimatedGrams / food.quantity < 5) {
+        return { ...food, estimatedGrams: 0 };
+      }
+      return food;
+    })
+    .sort((a, b) => b.confidence - a.confidence)
+    .slice(0, 15);
 }
