@@ -62,13 +62,20 @@ export function getLearnedCorrection(recognizedName) {
 
   let bestName = '';
   let bestCount = 0;
+  let secondCount = 0;
   for (const [name, count] of tally.entries()) {
     if (count > bestCount) {
+      secondCount = bestCount;
       bestName = name;
       bestCount = count;
+    } else if (count > secondCount) {
+      secondCount = count;
     }
   }
   if (bestCount < MIN_LEARNED_CORRECTION_OCCURRENCES) return null;
+  // 서로 다른 이름으로 고친 기록이 섞여 있으면(예: 2회 vs 2회, 2회 중 5회) 자동 적용하지 않는다.
+  // 과반이면서 2위보다 확실히 많을 때만 같은 실수로 본다.
+  if (bestCount * 2 <= matches.length || bestCount <= secondCount) return null;
   return { correctedName: bestName, occurrences: bestCount, totalCorrections: matches.length };
 }
 

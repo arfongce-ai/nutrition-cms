@@ -9,6 +9,10 @@ const NON_EDIBLE_TERMS = [
   '접시', '그릇', '수저', '젓가락', '빨대', '컵홀더', '냅킨', '테이블', '배경',
 ];
 
+// 비가식 단어가 들어 있어도 실제 음식인 이름. 예전에는 부분 문자열만 봐서
+// 뼈해장국·씨앗호떡 같은 정상 음식까지 후보에서 사라졌다.
+const EDIBLE_NAME_EXCEPTIONS = ['뼈해장국', '씨앗호떡', '포장마차', '뼈없는', '껍질째'];
+
 export function normalizeFoodName(value) {
   return String(value || '')
     .toLowerCase()
@@ -19,33 +23,65 @@ export function normalizeFoodName(value) {
 export function isNonEdibleFoodName(name) {
   const normalized = normalizeFoodName(name);
   if (!normalized) return true;
+  if (EDIBLE_NAME_EXCEPTIONS.some((term) => normalized.includes(normalizeFoodName(term)))) return false;
   return NON_EDIBLE_TERMS.some((term) => normalized.includes(normalizeFoodName(term)));
 }
 
-function matchTier(candidateName, query) {
-  if (candidateName === query) return 0;
-  if (candidateName.startsWith(query)) return 1;
-  if (query.startsWith(candidateName)) return 2;
-  if (candidateName.includes(query)) return 3;
-  if (query.includes(candidateName)) return 4;
-  return 5;
+// 같은 음식을 다르게 부르는 표기. 매칭할 때만 한쪽으로 모아
+// "달걀" 인식 결과가 "계란" 후보와 정확 일치로 잡히게 한다.
+const SYNONYM_REPLACEMENTS = [
+  [/달걀/g, '계란'],
+  [/공기밥|흰쌀밥|쌀밥/g, '밥'],
+  [/아이스아메리카노/g, '아메리카노'],
+];
+
+export function canonicalFoodName(value) {
+  let name = normalizeFoodName(value);
+  for (const [pattern, replacement] of SYNONYM_REPLACEMENTS) name = name.replace(pattern, replacement);
+  return name;
 }
 
-const BEVERAGE_TERMS = ['티', '차', '커피', '라떼', '에이드', '주스', '쥬스', '스무디', '음료'];
+// 후보 점수: 이름이 얼마나 겹치는지(커버리지)를 본다.
+// 예전 등급 방식은 "김치찌개"를 찾을 때 "김치"(검색어가 후보로 시작)가
+// "돼지고기김치찌개"(후보가 검색어를 포함)보다 앞섰다 — 짧은 부분 이름이
+// 실제 요리를 이기는 문제라, 겹치는 길이가 긴 쪽을 우선한다.
+function matchScore(candidateName, query) {
+  if (candidateName === query) return 1000;
+  if (candidateName.startsWith(query)) return 800 + (query.length / candidateName.length) * 100;
+  if (candidateName.includes(query)) return 650 + (query.length / candidateName.length) * 100;
+  if (query.startsWith(candidateName)) return 550 + (candidateName.length / query.length) * 100;
+  if (query.includes(candidateName)) return 450 + (candidateName.length / query.length) * 100;
+  // 공통 접두 길이만으로 약하게 정렬 (완전히 다른 이름들 사이의 순서 유지용)
+  let common = 0;
+  while (common < Math.min(candidateName.length, query.length) && candidateName[common] === query[common]) common += 1;
+  return common * 10;
+}
+
+const BEVERAGE_SUFFIXES = ['라떼', '에이드', '스무디', '주스', '쥬스', '음료', '커피', '캐모마일티', '허브티', '녹차', '홍차', '보리차', '유자차', '생강차'];
+
+function isBeverageName(name) {
+  // '티'/'차' 한 글자만 보면 스파게티·김치 같은 음식까지 음료로 밀려난다.
+  return BEVERAGE_SUFFIXES.some((term) => name.endsWith(term));
+}
 
 export function rankFoodCandidates(candidates, query) {
-  const normalizedQuery = normalizeFoodName(query);
+  const normalizedQuery = canonicalFoodName(query);
   const list = (candidates || []).filter((candidate) => candidate?.name && !isNonEdibleFoodName(candidate.name));
   if (!normalizedQuery) return list;
+  const queryIsBeverage = isBeverageName(normalizedQuery);
   return list
     .map((candidate, index) => {
-      const name = normalizeFoodName(candidate.name);
-      const tier = matchTier(name, normalizedQuery);
-      // 단일 식품(귤)을 찾는데 음료·차 상품(청귤 캐모마일티)이 부분 일치로 앞지르지 않게 후순위
-      const beveragePenalty = tier >= 3 && BEVERAGE_TERMS.some((term) => name.endsWith(term) || name.includes('캐모마일')) ? 1 : 0;
-      return { candidate, index, tier, beveragePenalty, length: name.length };
+      const name = canonicalFoodName(candidate.name);
+      let score = matchScore(name, normalizedQuery);
+      // 단일 식품(귤)을 찾는데 음료·차 상품(청귤 캐모마일티)이 부분 일치로 앞지르지 않게 감점.
+      // 검색어 자체가 음료면 감점하지 않는다.
+      if (!queryIsBeverage && score < 800 && isBeverageName(name)) score -= 150;
+      // 영양정보가 실제로 있는 후보를, 이름만 같은 빈 후보보다 조금 우선한다.
+      if (candidate.nutrients) score += 5;
+      if (candidate.official) score += 3;
+      return { candidate, index, score, length: name.length };
     })
-    .sort((a, b) => a.tier - b.tier || a.beveragePenalty - b.beveragePenalty || a.length - b.length || a.index - b.index)
+    .sort((a, b) => b.score - a.score || a.length - b.length || a.index - b.index)
     .map((item) => item.candidate);
 }
 
