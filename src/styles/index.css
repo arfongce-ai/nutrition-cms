@@ -337,3 +337,6 @@ input[type='number'] {
 @media (max-width: 600px) { .batch-row { flex-direction: column; } .batch-row > div { width: 100%; } }
 .meal-screen button:focus-visible, .meal-screen a:focus-visible, .meal-screen input:focus-visible, .meal-screen textarea:focus-visible { outline: 3px solid #db9c35; outline-offset: 3px; }
 @media (max-width: 380px) { .batch-row { flex-direction: column; } .batch-row > div { width: 100%; } .six-nutrient-grid { grid-template-columns: 1fr; } .calendar-grid { gap: 1px; } .calendar-day { min-height: 66px; border-radius: 9px; } }
+.custom-food-form { display: grid; gap: 12px; margin-top: 8px; }
+.custom-food-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.custom-food-form .meal-secondary { width: 100%; }

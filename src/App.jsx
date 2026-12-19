@@ -24,6 +24,7 @@ import NutritionUpdates from './components/NutritionUpdates';
 import { readPhotoTiming } from './services/photoTiming';
 import { localDateTime, mealTypeAt } from './services/diaryInsights';
 import { isNonEdibleFoodName, rankFoodCandidates } from './services/foodMatching';
+import { CUSTOM_FOOD_UNITS, saveCustomFood, searchCustomFoods } from './services/customFoodStore';
 
 const PROFILE_KEY = 'nutritionCameraProfile.v2';
 const CAMERA_PERMISSION_KEY = 'nutritionCameraPermission.v1';
@@ -1282,6 +1283,14 @@ function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRe
       setRegionScanState(result?.status || 'error');
     } catch { setRegionScanState('error'); }
   }
+  function registerCustomFood(group, candidate) {
+    setManualCandidates((current) => ({
+      ...current,
+      [group.id]: uniqueCandidates([candidate, ...(current[group.id] || [])]),
+    }));
+    setSelectedIds((current) => ({ ...current, [group.id]: candidate.id }));
+    setSearchStates((current) => ({ ...current, [group.id]: 'found' }));
+  }
   function addMissingFood() {
     const id = 'manual-' + Date.now();
     setExtraGroups((current) => [...current, { id, detectedFood: { ...createEmptyFoodItem(), name: '추가할 음식', grams: '100' }, candidates: [], images: [] }]);
@@ -1309,6 +1318,9 @@ function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRe
                 <form className="meal-search" onSubmit={(event) => { event.preventDefault(); search(group); }}><label htmlFor={'food-search-' + group.id}>먹은 음식 이름</label><div><input id={'food-search-' + group.id} type="search" placeholder="예: 삶은 계란" value={searchQueries[group.id] ?? group.detectedFood.name ?? ''} onChange={(event) => setSearchQueries((current) => ({ ...current, [group.id]: event.target.value }))} /><button type="submit" disabled={searchStates[group.id] === 'searching'}>{searchStates[group.id] === 'searching' ? '찾는 중' : '찾기'}</button></div></form>
                 {['empty', 'error'].includes(searchStates[group.id]) ? <p role="status" className="meal-hint">{searchStates[group.id] === 'empty' ? '찾은 음식이 없어요. 짧은 이름으로 다시 찾아보세요.' : '연결이 끊겼어요. 다시 찾아주세요.'}</p> : null}
                 <div className="meal-candidate-list">{getCandidates(group).slice(0, 8).map((option) => <button type="button" key={option.id} aria-pressed={candidate?.id === option.id} onClick={() => setSelectedIds((current) => ({ ...current, [group.id]: option.id }))}><span><b>{option.name}</b><small>{option.serving || (option.grams || 100) + 'g'} 기준 · {Math.round(Number(option.nutrients.calories) || 0)} kcal</small></span><span aria-hidden="true">{candidate?.id === option.id ? '✓' : '＋'}</span></button>)}</div>
+                <details className="meal-details" open={!candidate || undefined}><summary>DB에 없는 음식 직접 등록하기</summary>
+                  <CustomFoodForm initialName={searchQueries[group.id] ?? group.detectedFood.name ?? ''} onSaved={(saved) => registerCustomFood(group, saved)} />
+                </details>
                 {group.images?.length ? <details className="meal-details"><summary>비슷한 음식 사진 보기</summary><div className="meal-reference-photos">{group.images.map((image) => <a href={image.sourceUrl} target="_blank" rel="noreferrer" key={image.id}><img loading="lazy" src={image.thumbnailUrl} alt={image.title || '참고 음식 사진'} /><small>{image.creator || image.provider} · {image.license || '공개 라이선스'}</small></a>)}</div></details> : null}
               </details>
               {candidate ? <PortionPicker key={portionKey(group)} food={food} onChange={(next) => setPortionUpdates((current) => ({ ...current, [portionKey(group)]: { ...current[portionKey(group)], ...next } }))} /> : null}
@@ -2144,6 +2156,67 @@ function NutritionFactsForm({ facts, updateFacts }) {
   );
 }
 
+// DB에 없는 음식을 포장지 숫자대로 직접 등록한다. 등록하면 이 기기에 저장돼
+// 다음 검색·사진 인식 때 후보로 다시 뜬다 (customFoodStore.js).
+function CustomFoodForm({ initialName = '', onSaved }) {
+  const [values, setValues] = useState({ name: initialName, servingAmount: '', servingUnit: 'g', calories: '', carb: '', protein: '', fat: '' });
+  const [errors, setErrors] = useState([]);
+  const [savedName, setSavedName] = useState('');
+  const [nameTouched, setNameTouched] = useState(false);
+  // 검색어를 바꿔 다시 찾은 경우, 이름을 직접 고치지 않았다면 폼 이름도 따라간다.
+  useEffect(() => {
+    if (!nameTouched) setValues((current) => ({ ...current, name: initialName }));
+  }, [initialName, nameTouched]);
+  const set = (key) => (event) => {
+    if (key === 'name') setNameTouched(true);
+    setValues((current) => ({ ...current, [key]: event.target.value }));
+    setSavedName('');
+  };
+  function submit(event) {
+    event.preventDefault();
+    const result = saveCustomFood(values);
+    if (!result.ok) { setErrors(result.errors); return; }
+    setErrors([]);
+    setSavedName(result.candidate.name);
+    onSaved?.(result.candidate);
+  }
+  return (
+    <form className="custom-food-form" onSubmit={submit}>
+      <p className="meal-hint">포장지에 적힌 숫자를 그대로 적어주세요. 등록하면 이 기기에 저장돼서 다음에도 바로 찾을 수 있어요.</p>
+      <label className="meal-field">음식 이름
+        <input value={values.name} onChange={set('name')} placeholder="예: 기린 이치방 맥주" autoComplete="off" />
+      </label>
+      <div className="custom-food-row">
+        <label className="meal-field">기준량
+          <input type="number" min="0.01" max="10000" step="any" inputMode="decimal" value={values.servingAmount} onChange={set('servingAmount')} placeholder="예: 500" />
+        </label>
+        <label className="meal-field">단위
+          <select value={values.servingUnit} onChange={set('servingUnit')}>
+            {CUSTOM_FOOD_UNITS.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+          </select>
+        </label>
+        <label className="meal-field">열량 (kcal)
+          <input type="number" min="0" step="any" inputMode="decimal" value={values.calories} onChange={set('calories')} placeholder="예: 200" />
+        </label>
+      </div>
+      <div className="custom-food-row">
+        <label className="meal-field">탄수화물 (g, 선택)
+          <input type="number" min="0" step="any" inputMode="decimal" value={values.carb} onChange={set('carb')} />
+        </label>
+        <label className="meal-field">단백질 (g, 선택)
+          <input type="number" min="0" step="any" inputMode="decimal" value={values.protein} onChange={set('protein')} />
+        </label>
+        <label className="meal-field">지방 (g, 선택)
+          <input type="number" min="0" step="any" inputMode="decimal" value={values.fat} onChange={set('fat')} />
+        </label>
+      </div>
+      {errors.map((error) => <p key={error} className="meal-hint" role="alert">{error}</p>)}
+      {savedName ? <p className="meal-notice" role="status">'{savedName}' 등록했어요. 아래에서 먹은 양을 골라주세요.</p> : null}
+      <button type="submit" className="meal-secondary">등록하고 이 음식으로 기록하기</button>
+    </form>
+  );
+}
+
 function NutritionLookupPanel({ captured, onApplyFood, onApplyFacts, onUploadLabel }) {
   const initialQuery = captured.facts.foodName || captured.foods[0]?.name || '';
   const [open, setOpen] = useState(false);
@@ -2333,6 +2406,12 @@ function NutritionLookupPanel({ captured, onApplyFood, onApplyFacts, onUploadLab
         )}
       </div> : null}
 
+      {activeQuery ? (
+        <details className="meal-details" open={!candidates.length || undefined}><summary>DB에 없는 음식 직접 등록하기</summary>
+          <CustomFoodForm initialName={activeQuery} onSaved={(saved) => onApplyFood(saved)} />
+        </details>
+      ) : null}
+
       {sourceLinks.length ? (
         <div className="flex flex-wrap gap-2">
           {sourceLinks.map((link) => (
@@ -2369,8 +2448,9 @@ function createNutritionSearchCandidates(query) {
   const presetMatches = searchPresetFoodCandidates(query, 6);
 
   if (isNonEdibleFoodName(query)) return [];
+  const customMatches = searchCustomFoods(query);
   const candidates = normalized
-    ? [...localMatches, ...presetMatches, ...productMatches, ...brandMatches]
+    ? [...customMatches, ...localMatches, ...presetMatches, ...productMatches, ...brandMatches]
     : koreanFoodSearchCatalog.slice(0, 6).map(toLocalFoodCandidate);
 
   return rankFoodCandidates(uniqueCandidates(candidates), query).slice(0, 8);
