@@ -399,6 +399,7 @@ function normalizeFoods(foodItems) {
         missingNutrients: base.missingNutrients || [],
         type: '음식',
         name: item.name.trim(),
+        recognizedName: item.recognizedName || '',
         grams,
         estimated: Boolean(item.estimated),
         quantity: item.quantity || '',

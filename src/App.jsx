@@ -23,6 +23,7 @@ import PhotoBatch from './components/PhotoBatch';
 import NutritionUpdates from './components/NutritionUpdates';
 import { readPhotoTiming } from './services/photoTiming';
 import { localDateTime, mealTypeAt } from './services/diaryInsights';
+import { isNonEdibleFoodName, rankFoodCandidates } from './services/foodMatching';
 
 const PROFILE_KEY = 'nutritionCameraProfile.v2';
 const CAMERA_PERMISSION_KEY = 'nutritionCameraPermission.v1';
@@ -137,6 +138,15 @@ const koreanFoodSearchCatalog = [
   { name: '두부', aliases: ['tofu'], grams: '120', category: '단백질 DB', calories: 101, carb: 3, protein: 11.2, fat: 5, sodium: 8, sugar: 0.7, glycemicTag: '낮음' },
   { name: '고구마', aliases: ['sweet potato'], grams: '150', category: '탄수화물 DB', calories: 192, carb: 45, protein: 2.1, fat: 0.3, sodium: 54, sugar: 9.6, glycemicTag: '보통' },
   { name: '바나나', aliases: ['banana'], grams: '150', category: '과일 DB', calories: 134, carb: 34.5, protein: 1.7, fat: 0.5, sodium: 2, sugar: 18, glycemicTag: '보통' },
+  { name: '귤', aliases: ['만다린', '감귤', 'tangerine', 'mandarin'], grams: '100', category: '과일 DB', sourceLabel: '귤 1개 100g 평균값', calories: 39, carb: 9.6, protein: 0.7, fat: 0.2, sodium: 1, sugar: 8.5, glycemicTag: '낮음' },
+  { name: '사과', aliases: ['apple'], grams: '200', category: '과일 DB', sourceLabel: '사과 1개 200g 평균값', calories: 104, carb: 27.6, protein: 0.5, fat: 0.3, sodium: 2, sugar: 20.8, glycemicTag: '낮음' },
+  { name: '오렌지', aliases: ['orange'], grams: '180', category: '과일 DB', sourceLabel: '오렌지 1개 180g 평균값', calories: 85, carb: 21.2, protein: 1.7, fat: 0.2, sodium: 0, sugar: 16.7, glycemicTag: '낮음' },
+  { name: '한라봉', aliases: [], grams: '200', category: '과일 DB', sourceLabel: '한라봉 1개 200g 평균값', calories: 96, carb: 23, protein: 1.4, fat: 0.4, sodium: 2, sugar: 19, glycemicTag: '낮음' },
+  { name: '포도', aliases: ['grape'], grams: '150', category: '과일 DB', sourceLabel: '포도 150g 평균값', calories: 104, carb: 27.3, protein: 1.1, fat: 0.2, sodium: 3, sugar: 23.4, glycemicTag: '보통' },
+  { name: '딸기', aliases: ['strawberry'], grams: '150', category: '과일 DB', sourceLabel: '딸기 150g 평균값', calories: 48, carb: 11.6, protein: 1, fat: 0.5, sodium: 2, sugar: 7.3, glycemicTag: '낮음' },
+  { name: '배', aliases: ['pear'], grams: '300', category: '과일 DB', sourceLabel: '배 1개 300g 평균값', calories: 171, carb: 45.6, protein: 1.1, fat: 0.4, sodium: 3, sugar: 30.6, glycemicTag: '낮음' },
+  { name: '복숭아', aliases: ['peach'], grams: '200', category: '과일 DB', sourceLabel: '복숭아 1개 200g 평균값', calories: 78, carb: 19, protein: 1.8, fat: 0.5, sodium: 0, sugar: 16.7, glycemicTag: '낮음' },
+  { name: '키위', aliases: ['kiwi'], grams: '100', category: '과일 DB', sourceLabel: '키위 100g 평균값', calories: 61, carb: 14.7, protein: 1.1, fat: 0.5, sodium: 3, sugar: 9, glycemicTag: '낮음' },
   { name: '샐러드', aliases: ['채소', 'salad'], grams: '160', category: '채소 DB', calories: 56, carb: 11.2, protein: 2.9, fat: 0.5, sodium: 56, sugar: 4, glycemicTag: '낮음' },
   { name: '스무디', aliases: ['프라페', 'smoothie', 'frappe'], grams: '450', category: '음료 DB', calories: 252, carb: 54, protein: 3.2, fat: 2.7, sodium: 108, sugar: 45, glycemicTag: '높음' },
   { name: '탄산음료', aliases: ['콜라', '사이다', '스프라이트', 'sprite', 'cola', 'soda'], grams: '355', category: '음료 DB', calories: 142, carb: 37.3, protein: 0, fat: 0, sodium: 21, sugar: 37.3, glycemicTag: '높음' },
@@ -308,7 +318,7 @@ export default function App() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 1920 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1080 }, height: { ideal: 1440 }, aspectRatio: { ideal: 3 / 4 } },
         audio: false,
       });
       streamRef.current = stream;
@@ -1105,12 +1115,13 @@ export default function App() {
             // 음식 전체를 프레임에 담기 어렵다는 지적이 있었음. object-contain으로 바꿔서
             // 카메라가 실제로 보는 전체 화면을 자르지 않고 그대로 보여주도록 함(화면 비율이
             // 안 맞으면 위아래에 검은 여백이 생길 수 있음 — 잘리는 것보다 안전한 쪽).
-            className={`absolute inset-0 h-full w-full bg-black object-contain ${cameraReady ? 'block' : 'hidden'}`}
+            className={`absolute left-0 right-0 top-1/2 aspect-[3/4] max-h-[100dvh] w-full -translate-y-1/2 bg-black object-cover ${cameraReady ? 'block' : 'hidden'}`}
             autoPlay
             playsInline
             muted
           />
-          <canvas ref={fallbackCanvasRef} width="900" height="1200" className={`absolute inset-0 h-full w-full object-contain bg-black ${cameraReady ? 'hidden' : 'block'}`} />
+          <canvas ref={fallbackCanvasRef} width="900" height="1200" className={`absolute left-0 right-0 top-1/2 aspect-[3/4] max-h-[100dvh] w-full -translate-y-1/2 object-cover bg-black ${cameraReady ? 'hidden' : 'block'}`} />
+          <div aria-hidden="true" className="pointer-events-none absolute left-0 right-0 top-1/2 aspect-[3/4] max-h-[100dvh] w-full -translate-y-1/2 border-y-2 border-white/40" />
           <canvas ref={canvasRef} className="hidden" />
 
           <div className="camera-meal-header"><div><strong>몸가짐</strong><small>1 사진 찍기 → 2 확인 → 3 저장</small></div><label className="camera-photo-button">사진 고르기<input type="file" accept="image/*" multiple className="sr-only" aria-label="음식 사진 고르기" onChange={handlePhotoUpload} /></label></div>
@@ -1249,12 +1260,12 @@ function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRe
   }, 0);
   const photoFoods = loading ? captured.foods : groups.map((group) => ({ ...adjustedFood(group), id: group.id, name: getSelected(group)?.name || group.detectedFood.name }));
   async function search(group) {
-    const query = String(searchQueries[group.id] || '').trim();
+    const query = String(searchQueries[group.id] ?? group.detectedFood.name ?? '').trim();
     if (!query) return;
     setSearchStates((current) => ({ ...current, [group.id]: 'searching' }));
     try {
       const remote = await searchNutritionCandidatesCached(query);
-      const candidates = uniqueCandidates([...createNutritionSearchCandidates(query), ...remote.map(normalizeRemoteCandidate).filter(Boolean)]).filter((candidate) => candidate?.nutrients);
+      const candidates = rankFoodCandidates(uniqueCandidates([...createNutritionSearchCandidates(query), ...remote.map(normalizeRemoteCandidate).filter(Boolean)]).filter((candidate) => candidate?.nutrients), query);
       setManualCandidates((current) => ({ ...current, [group.id]: candidates }));
       setSelectedIds((current) => ({ ...current, [group.id]: candidates.find((candidate) => sameFoodName(candidate.name, query))?.id || '' }));
       setSearchStates((current) => ({ ...current, [group.id]: candidates.length ? 'found' : 'empty' }));
@@ -1295,7 +1306,7 @@ function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRe
               <div className="meal-card-heading"><span className="food-number" style={{ background: foodColors[index % foodColors.length] }}>{index + 1}</span><div><p>이 음식이 맞나요?</p><h2>{candidate?.name || group.detectedFood.name}</h2></div><button type="button" className="meal-icon-button" aria-label={(candidate?.name || group.detectedFood.name) + ' 목록에서 빼기'} onClick={() => setOmitted((current) => [...current, group.id])}>×</button></div>
               {applied ? <div className="meal-candidate-answer"><span>현재 먹은 양 기준</span><b>약 {Math.round(calculateAppliedFoodCalories(applied))} kcal</b></div> : <p className="meal-notice">음식을 찾지 못했어요. 아래에서 이름을 입력해 주세요.</p>}
               <details className="meal-details" open={!candidate || undefined}><summary>{candidate ? '다른 음식인가요? 이름 바꾸기' : '음식 이름 입력하기'}</summary>
-                <form className="meal-search" onSubmit={(event) => { event.preventDefault(); search(group); }}><label htmlFor={'food-search-' + group.id}>먹은 음식 이름</label><div><input id={'food-search-' + group.id} type="search" placeholder="예: 삶은 계란" value={searchQueries[group.id] || ''} onChange={(event) => setSearchQueries((current) => ({ ...current, [group.id]: event.target.value }))} /><button type="submit" disabled={searchStates[group.id] === 'searching'}>{searchStates[group.id] === 'searching' ? '찾는 중' : '찾기'}</button></div></form>
+                <form className="meal-search" onSubmit={(event) => { event.preventDefault(); search(group); }}><label htmlFor={'food-search-' + group.id}>먹은 음식 이름</label><div><input id={'food-search-' + group.id} type="search" placeholder="예: 삶은 계란" value={searchQueries[group.id] ?? group.detectedFood.name ?? ''} onChange={(event) => setSearchQueries((current) => ({ ...current, [group.id]: event.target.value }))} /><button type="submit" disabled={searchStates[group.id] === 'searching'}>{searchStates[group.id] === 'searching' ? '찾는 중' : '찾기'}</button></div></form>
                 {['empty', 'error'].includes(searchStates[group.id]) ? <p role="status" className="meal-hint">{searchStates[group.id] === 'empty' ? '찾은 음식이 없어요. 짧은 이름으로 다시 찾아보세요.' : '연결이 끊겼어요. 다시 찾아주세요.'}</p> : null}
                 <div className="meal-candidate-list">{getCandidates(group).slice(0, 8).map((option) => <button type="button" key={option.id} aria-pressed={candidate?.id === option.id} onClick={() => setSelectedIds((current) => ({ ...current, [group.id]: option.id }))}><span><b>{option.name}</b><small>{option.serving || (option.grams || 100) + 'g'} 기준 · {Math.round(Number(option.nutrients.calories) || 0)} kcal</small></span><span aria-hidden="true">{candidate?.id === option.id ? '✓' : '＋'}</span></button>)}</div>
                 {group.images?.length ? <details className="meal-details"><summary>비슷한 음식 사진 보기</summary><div className="meal-reference-photos">{group.images.map((image) => <a href={image.sourceUrl} target="_blank" rel="noreferrer" key={image.id}><img loading="lazy" src={image.thumbnailUrl} alt={image.title || '참고 음식 사진'} /><small>{image.creator || image.provider} · {image.license || '공개 라이선스'}</small></a>)}</div></details> : null}
@@ -2357,11 +2368,12 @@ function createNutritionSearchCandidates(query) {
   const localMatches = searchLocalFoodCandidates(query, 8);
   const presetMatches = searchPresetFoodCandidates(query, 6);
 
+  if (isNonEdibleFoodName(query)) return [];
   const candidates = normalized
-    ? [...productMatches, ...brandMatches, ...localMatches, ...presetMatches]
+    ? [...localMatches, ...presetMatches, ...productMatches, ...brandMatches]
     : koreanFoodSearchCatalog.slice(0, 6).map(toLocalFoodCandidate);
 
-  return uniqueCandidates(candidates).slice(0, 8);
+  return rankFoodCandidates(uniqueCandidates(candidates), query).slice(0, 8);
 }
 
 function searchOfficialBrandFoodCandidates(query, limit = 5) {
@@ -3411,14 +3423,23 @@ async function getCameraPermissionState() {
 function drawVideoFrame(canvas, video, maxWidth = 0) {
   const sourceWidth = video.videoWidth;
   const sourceHeight = video.videoHeight;
-  const scale = maxWidth ? Math.min(1, maxWidth / sourceWidth) : 1;
+  // 촬영 화면(3:4)과 저장 사진 비율을 맞춘다 — 가로 스트림이 와도 중앙 3:4만 잘라
+  // 레터박스 없이 크게 찍힌다.
+  const targetRatio = 3 / 4;
+  let cropWidth = sourceWidth;
+  let cropHeight = sourceHeight;
+  if (sourceWidth / sourceHeight > targetRatio) cropWidth = Math.round(sourceHeight * targetRatio);
+  else cropHeight = Math.round(sourceWidth / targetRatio);
+  const cropX = Math.round((sourceWidth - cropWidth) / 2);
+  const cropY = Math.round((sourceHeight - cropHeight) / 2);
+  const scale = maxWidth ? Math.min(1, maxWidth / cropWidth) : 1;
 
-  canvas.width = Math.max(1, Math.round(sourceWidth * scale));
-  canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+  canvas.width = Math.max(1, Math.round(cropWidth * scale));
+  canvas.height = Math.max(1, Math.round(cropHeight * scale));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  ctx.drawImage(video, cropX, cropY, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
 }
 
 async function readNutritionTextFromImage(photo) {
@@ -3671,7 +3692,7 @@ async function recognizeFoodsWithVision(photo) {
     // 어차피 estimated:true, requiresConfirmation:true로 사람이 확인해야 저장되므로, 문턱을 낮춰
     // 사진 속 음식이 후보 목록에서 통째로 빠지는 일을 줄임.
     const recognitions = (Array.isArray(result?.foods) ? result.foods : []).filter(
-      (recognition) => recognition?.name && Number(recognition.confidence || 0) >= 0.4,
+      (recognition) => recognition?.name && !isNonEdibleFoodName(recognition.name) && Number(recognition.confidence || 0) >= 0.4,
     );
     return await Promise.all(recognitions.map((recognition) => createVisionFoodItem(recognition, result?.provider)));
   } catch (error) {
@@ -3784,12 +3805,12 @@ async function createFoodReferenceGroups(foods, { includeImages = false } = {}) 
         servingAmount: food.servingAmount || 0,
         servingUnit: food.servingUnit || 'g',
       };
-      const candidates = uniqueCandidates([
+      const candidates = rankFoodCandidates(uniqueCandidates([
         ...exactLocalCandidates,
-        ...remoteCandidates,
         ...localCandidates.filter((candidate) => !exactLocalCandidates.includes(candidate)),
+        ...remoteCandidates,
         detectedCandidate,
-      ]).slice(0, 6);
+      ]).filter((candidate) => candidate?.nutrients || candidate.id === detectedCandidate.id), food.name).slice(0, 6);
       const officialImages = candidates
         .filter((candidate) => candidate.imageUrl)
         .map((candidate) => ({

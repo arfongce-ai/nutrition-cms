@@ -213,6 +213,8 @@ function toMealHistoryItem(item) {
 
   return {
     foodName: item.name,
+    recognizedName: item.recognizedName || '',
+    confidenceScore: Number(item.confidenceScore || 0),
     nameConfirmed: Boolean(item.nameConfirmed),
     portionSource: item.portionSource || 'unknown',
     portionConfirmed: Boolean(item.portionConfirmed),

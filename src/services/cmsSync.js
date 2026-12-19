@@ -26,6 +26,7 @@ import { CMS_API_BASE, getConnection } from './nutritionLink';
 import { readLocalReports } from './reportStore';
 import { readJournal, dateKey } from './diaryInsights';
 import { ensureEligible } from './sessionGuard';
+import { buildAnalysisQuality } from './foodMatching';
 
 function todayYMD() {
   return dateKey(new Date());
@@ -55,6 +56,7 @@ function sumTodayTotals(reports, journal, dateYMD) {
   totals.waterMl = entry.waterRecorded ? Number(entry.waterMl || 0) : 0;
 
   return {
+    ...buildAnalysisQuality(todays),
     date: dateYMD,
     recordedMealCount: todays.length,
     // "하루 기록 완료"는 회원이 일기에서 직접 체크하는 값(entry.complete)을
