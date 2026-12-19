@@ -1,0 +1,16 @@
+# 진입 파일은 항상 최신인지 확인한다. 해시가 붙은 번들만 오래 캐시한다.
+# (Cloudflare Pages 기본값도 max-age=0 이지만, 의도를 명시해 둔다.)
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache
+
+/manifest.json
+  Cache-Control: no-cache
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
