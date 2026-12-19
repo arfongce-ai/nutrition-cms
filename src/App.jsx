@@ -1125,7 +1125,7 @@ export default function App() {
           <div aria-hidden="true" className="pointer-events-none absolute left-0 right-0 top-1/2 aspect-[3/4] max-h-[100dvh] w-full -translate-y-1/2 border-y-2 border-white/40" />
           <canvas ref={canvasRef} className="hidden" />
 
-          <div className="camera-meal-header"><div><strong>몸가짐</strong><small>1 사진 찍기 → 2 확인 → 3 저장</small></div><label className="camera-photo-button">사진 고르기<input type="file" accept="image/*" multiple className="sr-only" aria-label="음식 사진 고르기" onChange={handlePhotoUpload} /></label></div>
+          <div className="camera-meal-header"><div><strong>한끼코치</strong><small>1 사진 찍기 → 2 확인 → 3 저장</small></div><label className="camera-photo-button">사진 고르기<input type="file" accept="image/*" multiple className="sr-only" aria-label="음식 사진 고르기" onChange={handlePhotoUpload} /></label></div>
 
           <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/5 to-black/80" />
 
@@ -1299,7 +1299,7 @@ function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRe
   return (
     <section className="meal-screen">
       <div className="meal-page">
-        <header className="meal-header"><button type="button" className="meal-back" onClick={onBack}>← 다시 찍기</button><span className="meal-brand">몸가짐 · 식사 기록</span></header>
+        <header className="meal-header"><button type="button" className="meal-back" onClick={onBack}>← 다시 찍기</button><span className="meal-brand">한끼코치 · 식사 기록</span></header>
         <MealSteps step={2} />
         <div className="meal-page-title"><p>사진 속 음식을 찾았어요</p><h1>{loading ? '무슨 음식인지 살펴볼게요' : '음식과 양이 맞나요?'}</h1><p>{loading ? '잠깐만 기다려 주세요.' : '이름이 다르면 바꾸고, 먹은 양을 골라주세요.'}</p></div>
         <MealPhoto src={captured.photo} foods={photoFoods} busy={loading || regionScanState === 'analyzing'} onFoodClick={(food) => document.getElementById('review-' + food.id)?.scrollIntoView({ block: 'start', behavior: 'smooth' })} onPosition={!loading ? (id, position) => setPositions((current) => ({ ...current, [id]: position })) : undefined} onImageClick={tapRegion} />
