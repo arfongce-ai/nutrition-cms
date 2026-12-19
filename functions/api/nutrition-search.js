@@ -38,7 +38,12 @@ export async function onRequestGet({ request, env, ctx }) {
   }
 
   const cache = caches.default;
-  const cacheKey = new Request(url.toString(), request);
+  // 캐시 키를 정규화(공백 제거·소문자·limit 고정)해 표기만 다른 같은 검색어가
+  // 각각 D1을 타지 않게 한다.
+  const cacheUrl = new URL(url.origin + url.pathname);
+  cacheUrl.searchParams.set('q', compactText(query).toLowerCase());
+  cacheUrl.searchParams.set('limit', String(limit));
+  const cacheKey = new Request(cacheUrl.toString(), request);
   const cached = await cache.match(cacheKey);
   if (cached) return cached;
 
@@ -115,146 +120,169 @@ async function searchOfficialMenus(db, query, limit) {
       )
       .bind(like, like, compactLike, like, query, query, like, like, limit)
       .all();
+    logRowsRead('official', result);
     return result.results || [];
   } catch {
     return [];
   }
 }
 
+const PUBLIC_FOOD_COLUMNS = `
+  public_foods.food_id,
+  public_foods.food_code,
+  public_foods.db_type,
+  public_foods.food_name,
+  public_foods.category_large,
+  public_foods.category_middle,
+  public_foods.category_small,
+  public_foods.serving_basis,
+  public_foods.serving_weight,
+  public_foods.calories_kcal,
+  public_foods.carbohydrates_g,
+  public_foods.protein_g,
+  public_foods.fat_g,
+  public_foods.saturated_fat_g,
+  public_foods.trans_fat_g,
+  public_foods.sugar_g,
+  public_foods.sodium_mg,
+  public_foods.fiber_g,
+  public_foods.leucine_mg,
+  public_foods.caffeine_mg,
+  public_foods.manufacturer_name,
+  public_foods.importer_name,
+  public_foods.distributor_name,
+  public_foods.report_no,
+  public_foods.source_name,
+  public_foods.source_file,
+  public_foods.standard_date
+`;
+
+// matched 상한: 흔한 검색어라도 조인·정렬 범위를 이만큼으로 자른다.
+// 완전일치는 별도 인덱스 조회로 보장하므로 상한에 걸려 사라지지 않는다.
+const MATCHED_LIMIT_MULTIPLIER = 10;
+
 async function searchPublicFoods(db, query, limit) {
-  // public_foods는 공공 식품영양성분 DB(수만~수십만 행)라 LIKE '%q%' 풀스캔이 D1 읽기 한도를
-  // 하루 만에 소진시킨 주범. public_foods_fts(trigram) 인덱스가 있으면 그걸 우선 사용하고,
-  // 마이그레이션 전이거나(0002_public_foods_fts.sql 미적용) FTS 조회가 실패하면
-  // 기존 LIKE 방식으로 안전하게 폴백한다(동작은 그대로 유지, 비용만 못 줄이는 정도).
-  try {
-    return await searchPublicFoodsFts(db, query, limit);
-  } catch {
-    return await searchPublicFoodsLike(db, query, limit);
-  }
+  // public_foods는 공공 식품영양성분 DB(수만~수십만 행)라 LIKE '%q%' 풀스캔이
+  // D1 무료 읽기 한도(하루 500만 행)를 소진시킨 주범이었다(2026-12-19 한도 초과).
+  // - 3글자 이상: public_foods_fts(trigram) MATCH 1회. ESCAPE 붙은 LIKE는 trigram
+  //   인덱스 최적화가 꺼져 풀스캔이 되므로 쓰지 않는다.
+  // - 1~2글자: trigram이 못 찾으므로 B-tree 인덱스를 타는 범위 접두 검색.
+  // - FTS가 없거나 조회가 실패해도 풀스캔 LIKE로 폴백하지 않는다. 공공 결과만
+  //   비우고 공식 메뉴 결과는 그대로 반환해, 한도를 태우며 조용히 도는 일을 막는다.
+  //   (마이그레이션 0002_public_foods_fts.sql 적용 여부는 운영 DB에서 확인할 것)
+  const normalized = normalizeSearchText(query);
+  if (!normalized) return [];
+
+  // FTS 조회가 실패해도 완전일치 결과는 살린다(둘을 따로 잡는다).
+  const [exactRows, matchedRows] = await Promise.all([
+    searchPublicFoodsExact(db, query, normalized).catch((error) => {
+      console.error('nutrition-search public exact failed', error?.message || error);
+      return [];
+    }),
+    ([...normalized].length >= 3
+      ? searchPublicFoodsFts(db, query, normalized, limit)
+      : searchPublicFoodsPrefix(db, query, normalized, limit)
+    ).catch((error) => {
+      console.error('nutrition-search public match failed', error?.message || error);
+      return [];
+    }),
+  ]);
+  const seen = new Set(exactRows.map((row) => row.food_id));
+  return [...exactRows, ...matchedRows.filter((row) => !seen.has(row.food_id))].slice(0, limit);
 }
 
-async function searchPublicFoodsFts(db, query, limit) {
-  const like = `%${escapeLike(query)}%`;
-  const compactLike = `%${escapeLike(compactText(query))}%`;
+async function searchPublicFoodsExact(db, query, normalized) {
+  const result = await db
+    .prepare(
+      `
+        SELECT ${PUBLIC_FOOD_COLUMNS}
+        FROM public_foods
+        WHERE public_foods.food_name = ?1 OR public_foods.search_name = ?2
+        ORDER BY public_foods.standard_date DESC, public_foods.food_name
+        LIMIT 20
+      `,
+    )
+    .bind(query, normalized)
+    .all();
+  logRowsRead('public-exact', result);
+  return result.results || [];
+}
 
+async function searchPublicFoodsFts(db, query, normalized, limit) {
+  // search_name은 공백·기호를 제거한 형태라 정규화한 검색어로 MATCH 하면
+  // "김치 찌개"처럼 띄어 쓴 검색어도 잡힌다. 따옴표는 ""로 이스케이프해
+  // MATCH 구문 주입을 막는다.
+  const matchQuery = `{food_name search_name} : "${normalized.replaceAll('"', '""')}"`;
   const result = await db
     .prepare(
       `
         WITH matched AS (
-          SELECT rowid FROM public_foods_fts WHERE food_name LIKE ?1 ESCAPE '\\'
-          UNION
-          SELECT rowid FROM public_foods_fts WHERE search_name LIKE ?1 ESCAPE '\\'
+          SELECT rowid FROM public_foods_fts
+          WHERE public_foods_fts MATCH ?1
+          LIMIT ?2
         )
-        SELECT
-          public_foods.food_id,
-          public_foods.food_code,
-          public_foods.db_type,
-          public_foods.food_name,
-          public_foods.category_large,
-          public_foods.category_middle,
-          public_foods.category_small,
-          public_foods.serving_basis,
-          public_foods.serving_weight,
-          public_foods.calories_kcal,
-          public_foods.carbohydrates_g,
-          public_foods.protein_g,
-          public_foods.fat_g,
-          public_foods.saturated_fat_g,
-          public_foods.trans_fat_g,
-          public_foods.sugar_g,
-          public_foods.sodium_mg,
-          public_foods.fiber_g,
-          public_foods.leucine_mg,
-          public_foods.caffeine_mg,
-          public_foods.manufacturer_name,
-          public_foods.importer_name,
-          public_foods.distributor_name,
-          public_foods.report_no,
-          public_foods.source_name,
-          public_foods.source_file,
-          public_foods.standard_date
+        SELECT ${PUBLIC_FOOD_COLUMNS}
         FROM matched
         JOIN public_foods ON public_foods.food_id = matched.rowid
         ORDER BY
           CASE
-            WHEN public_foods.food_name = ?2 THEN 0
-            WHEN public_foods.food_name LIKE ?3 ESCAPE '\\' THEN 1
-            WHEN public_foods.search_name LIKE ?1 ESCAPE '\\' THEN 2
-            ELSE 3
+            WHEN public_foods.food_name = ?3 THEN 0
+            WHEN public_foods.search_name LIKE ?4 ESCAPE '\\' THEN 1
+            ELSE 2
           END,
           public_foods.standard_date DESC,
           public_foods.food_name
-        LIMIT ?4
+        LIMIT ?5
       `,
     )
-    .bind(like, query, `${escapeLike(query)}%`, limit)
+    .bind(matchQuery, limit * MATCHED_LIMIT_MULTIPLIER, query, `${escapeLike(normalized)}%`, limit)
     .all();
-
-  // food_code / manufacturer_name / distributor_name / report_no로 찾는 케이스는
-  // 바코드 조회 등 별도 API(barcode-lookup.js)가 이미 담당 — 여기서는 이름 검색만 담당해 스캔 범위를 좁힘.
-  void compactLike;
+  logRowsRead('public-fts', result);
   return result.results || [];
 }
 
-async function searchPublicFoodsLike(db, query, limit) {
-  const like = `%${escapeLike(query)}%`;
-  const prefixLike = `${escapeLike(query)}%`;
-  const compactLike = `%${escapeLike(compactText(query))}%`;
-
+async function searchPublicFoodsPrefix(db, query, normalized, limit) {
+  // 접두 LIKE는 한글에서 인덱스를 안 탈 수 있어(로컬 SQLite 확인: SCAN) 범위
+  // 조건으로 쓴다. idx_public_foods_name / idx_public_foods_search_name을 탄다.
+  const upperBound = `${normalized}\uFFFF`;
   const result = await db
     .prepare(
       `
-        SELECT
-          food_id,
-          food_code,
-          db_type,
-          food_name,
-          category_large,
-          category_middle,
-          category_small,
-          serving_basis,
-          serving_weight,
-          calories_kcal,
-          carbohydrates_g,
-          protein_g,
-          fat_g,
-          saturated_fat_g,
-          trans_fat_g,
-          sugar_g,
-          sodium_mg,
-          fiber_g,
-          leucine_mg,
-          caffeine_mg,
-          manufacturer_name,
-          importer_name,
-          distributor_name,
-          report_no,
-          source_name,
-          source_file,
-          standard_date
-        FROM public_foods
-        WHERE
-          food_name LIKE ? ESCAPE '\\'
-          OR search_name LIKE ? ESCAPE '\\'
-          OR food_code LIKE ? ESCAPE '\\'
-          OR manufacturer_name LIKE ? ESCAPE '\\'
-          OR distributor_name LIKE ? ESCAPE '\\'
-          OR report_no LIKE ? ESCAPE '\\'
+        WITH matched AS (
+          SELECT food_id FROM public_foods
+          WHERE
+            (food_name >= ?1 AND food_name < ?2)
+            OR (search_name >= ?1 AND search_name < ?2)
+          LIMIT ?3
+        )
+        SELECT ${PUBLIC_FOOD_COLUMNS}
+        FROM matched
+        JOIN public_foods ON public_foods.food_id = matched.food_id
         ORDER BY
-          CASE
-            WHEN food_name = ? THEN 0
-            WHEN food_name LIKE ? ESCAPE '\\' THEN 1
-            WHEN search_name LIKE ? ESCAPE '\\' THEN 2
-            ELSE 3
-          END,
-          standard_date DESC,
-          food_name
-        LIMIT ?
+          CASE WHEN public_foods.food_name = ?4 THEN 0 ELSE 1 END,
+          public_foods.standard_date DESC,
+          public_foods.food_name
+        LIMIT ?5
       `,
     )
-    .bind(like, compactLike, like, like, like, like, query, prefixLike, compactLike, limit)
+    .bind(normalized, upperBound, limit * MATCHED_LIMIT_MULTIPLIER, query, limit)
     .all();
+  logRowsRead('public-prefix', result);
   return result.results || [];
+}
+
+function logRowsRead(label, result) {
+  // 검색 1회 D1 읽기 비용을 보이게 남긴다(한도 재발 조기 감지용).
+  const rowsRead = result?.meta?.rows_read;
+  if (Number.isFinite(rowsRead)) console.log(`nutrition-search ${label} rows_read=${rowsRead}`);
+}
+
+// scripts/import-public-nutrition-xlsx.mjs의 normalizeSearchText와 같은 규칙:
+// 영문 소문자 + 숫자·한글만 남긴다(search_name이 이 형태로 저장돼 있음).
+function normalizeSearchText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^0-9a-z가-힣]+/g, '');
 }
 
 function toOfficialCandidate(row) {
