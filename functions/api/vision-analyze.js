@@ -157,7 +157,7 @@ export async function onRequestPost({ request, env }) {
         // 사라짐)에 따라 완화함. 어차피 모든 후보는 App.jsx에서 requiresConfirmation:true로
         // 처리되어 대표님/회원이 직접 확인·수정해야 저장되므로, 문턱을 낮춰도 잘못된 값이 그대로
         // 저장되는 위험은 없음 — "AI 측정값 + 신뢰도 + 확인"을 같이 보여주는 설계 원칙 그대로 유지.
-        .filter((food) => food.name && food.confidence >= 0.4)
+        .filter((food) => food.name && food.confidence >= 0.4 && !isNonEdibleFoodName(food.name))
         .slice(0, 15)
     : [];
 
@@ -175,7 +175,7 @@ function createFallbackRecognitionPrompt(observation = '') {
   return [
     '각 음식의 사진 내 중심 위치를 position:{"x":0.5,"y":0.5}로 반환하세요. x는 왼쪽0~오른쪽1, y는 위0~아래1이며 위치가 불명확하면 null입니다.',
     observation && !/^none\.?$/i.test(observation) ? `참고 관찰: ${observation.slice(0, 500)}` : '',
-    '사진에 실제로 보이는 음식과 음료를 밥·국·김치·고기·계란·나물 등 항목별로 분리하고, 반찬이 많으면(한식 한 상 등) 최대 15가지까지 가능한 한 빠짐없이 반환하세요. 식기, 포장, 배경은 제외하세요.',
+    '사진에 실제로 보이는 음식과 음료를 밥·국·김치·고기·계란·나물 등 항목별로 분리하고, 반찬이 많으면(한식 한 상 등) 최대 15가지까지 가능한 한 빠짐없이 반환하세요. 식기, 포장, 배경은 제외하세요. 껍질·껍데기·뼈·꼭지 등 먹지 않는 부분은 음식 항목으로 반환하지 마세요. 먹는 부분만 반환하세요.',
     '캔 음료, 스테이크, 도넛처럼 일반적인 음식도 반드시 반환하고, 상표나 제품명이 글자로 선명하게 보일 때만 brand와 정확한 이름에 반영하세요.',
     '같은 도넛이나 과일이 여러 개 보이면 직접 세어 quantity에 전체 개수를 넣고 estimatedGrams에는 전체 중량을 넣으세요.',
     '메인 음식뿐 아니라 옥수수, 버터, 김치처럼 실제 섭취하는 곁들임도 별도 항목으로 반환하세요. 소스 그릇은 내용물을 확실히 알 때만 포함하세요.',
@@ -199,7 +199,7 @@ function createRecognitionPrompt() {
     '피자는 토핑 종류와 조각 수가 보이면 이름과 quantity에 반영하고, 확실하지 않은 브랜드나 메뉴명은 추측하지 마세요.',
     'confidence는 사진에서 직접 확인 가능한 근거만으로 보수적으로 부여하고, 비슷해 보인다는 이유만으로 0.85 이상을 주지 마세요.',
     '브랜드나 정확한 메뉴를 모르더라도 도넛, 햄버거, 김밥처럼 음식 종류가 보이면 일반 음식명과 0.4~0.75 confidence로 반드시 후보를 반환하세요. 일부만 보이거나 확신이 낮아도 음식으로 보이면 생략하지 말고 낮은 confidence로라도 반환하세요.',
-    '제품 글자가 선명하면 제품명과 브랜드를 사용하고, 손·식기·테이블·배경은 제외하세요.',
+    '제품 글자가 선명하면 제품명과 브랜드를 사용하고, 손·식기·테이블·배경은 제외하세요. 껍질·껍데기·뼈·꼭지 등 먹지 않는 부분은 음식 항목으로 반환하지 마세요.',
     '음식 자체가 전혀 보이지 않을 때만 foods를 빈 배열로 반환하세요. 설명이나 분석 과정은 출력하지 마세요.',
     '유사 사진 검색을 위해 englishName에는 일반적인 영어 음식명 또는 제품명을 짧게 기록하세요.',
     '반드시 JSON만 반환하세요: {"foods":[{"name":"한국어 음식명","englishName":"English food name","brand":"브랜드 또는 빈 문자열","confidence":0부터1,"estimatedGrams":숫자,"quantity":숫자,"unitLabel":"개","foodType":"fruit"}],"reason":"짧은 근거"}',
@@ -270,4 +270,10 @@ function isAiQuotaError(error) {
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: jsonHeaders });
+}
+
+const NON_EDIBLE_TERMS = ['껍질', '껍데기', '뼈', '꼭지', '포장지', '비닐', '접시', '그릇', '수저', '젓가락', '빨대'];
+function isNonEdibleFoodName(name) {
+  const normalized = String(name || '').replace(/\s/g, '');
+  return NON_EDIBLE_TERMS.some((term) => normalized.includes(term));
 }
