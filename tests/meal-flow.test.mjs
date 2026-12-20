@@ -82,3 +82,33 @@ test('a Cloudflare AI call that throws (non-quota) with no OpenAI fallback is re
   assert.equal(result.ok, false);
   assert.equal(result.code, 'vision_provider_error');
 });
+
+
+test('vision parse failure is separated from no-food', async () => {
+  const AI = { run: async () => ({ response: '음식인 것 같아요' }) };
+  const response = await onRequestPost({ request: request(), env: { AI } });
+  const result = await response.json();
+  assert.equal(response.status, 502);
+  assert.equal(result.code, 'vision_parse_failed');
+  assert.equal(result.meta.parseRetried, true);
+});
+
+test('vision success carries diagnostic meta without food names in meta', async () => {
+  const AI = { run: async () => ({ response: JSON.stringify({ foods: [{ name: '계란', confidence: .8 }] }) }) };
+  const response = await onRequestPost({ request: request(), env: { AI } });
+  const result = await response.json();
+  assert.equal(result.meta.rawCount, 1);
+  assert.equal(result.meta.keptCount, 1);
+  assert.ok(!JSON.stringify(result.meta).includes('계란'));
+});
+
+test('OpenAI network failure becomes JSON provider error, not 1101', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('network down'); };
+  try {
+    const response = await onRequestPost({ request: request(), env: { AI: { run: async () => ({ response: '{"foods":[]}' }) }, OPENAI_API_KEY: 'test-only' } });
+    const result = await response.json();
+    assert.equal(response.status, 502);
+    assert.equal(result.code, 'vision_provider_error');
+  } finally { globalThis.fetch = originalFetch; }
+});

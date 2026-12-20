@@ -24,7 +24,8 @@ import NutritionUpdates from './components/NutritionUpdates';
 import { readPhotoTiming } from './services/photoTiming';
 import { localDateTime, mealTypeAt } from './services/diaryInsights';
 import { isNonEdibleFoodName, rankFoodCandidates } from './services/foodMatching';
-import { CUSTOM_FOOD_UNITS, saveCustomFood, searchCustomFoods } from './services/customFoodStore';
+import { CUSTOM_FOOD_UNITS, deleteCustomFood, listCustomFoods, saveCustomFood, searchCustomFoods, toCustomFoodCandidate } from './services/customFoodStore';
+import { sendRecognitionEvents } from './services/recognitionEventSync';
 
 const PROFILE_KEY = 'nutritionCameraProfile.v2';
 const CAMERA_PERMISSION_KEY = 'nutritionCameraPermission.v1';
@@ -868,6 +869,8 @@ export default function App() {
       import('./services/cmsSync').then(({ syncTodaySummaryToCms }) => {
         syncTodaySummaryToCms().catch((error) => console.warn('CMS 요약 동기화 실패', error));
       });
+      // 익명 인식 데이터(사진·이름·식별자 없음)로 수정 패턴을 모아 정확도를 높인다.
+      sendRecognitionEvents(report.items || []).catch(() => {});
       analysisRunRef.current += 1;
       setLiveScan({ status: 'scanning', facts: {}, text: '', food: null });
       setBarcodeMatch({ status: 'idle', code: '', candidate: null });
@@ -2158,8 +2161,8 @@ function NutritionFactsForm({ facts, updateFacts }) {
 
 // DB에 없는 음식을 포장지 숫자대로 직접 등록한다. 등록하면 이 기기에 저장돼
 // 다음 검색·사진 인식 때 후보로 다시 뜬다 (customFoodStore.js).
-function CustomFoodForm({ initialName = '', onSaved }) {
-  const [values, setValues] = useState({ name: initialName, servingAmount: '', servingUnit: 'g', calories: '', carb: '', protein: '', fat: '' });
+function CustomFoodForm({ initialName = '', initialValues = null, onSaved }) {
+  const [values, setValues] = useState(initialValues || { name: initialName, servingAmount: '', servingUnit: 'g', calories: '', carb: '', protein: '', fat: '' });
   const [errors, setErrors] = useState([]);
   const [savedName, setSavedName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
@@ -2178,6 +2181,8 @@ function CustomFoodForm({ initialName = '', onSaved }) {
     if (!result.ok) { setErrors(result.errors); return; }
     setErrors([]);
     setSavedName(result.candidate.name);
+    // 공용 반영은 자동이 아니라 검토 큐로만 보낸다(익명, 숫자 오염 방지).
+    sendRecognitionEvents([], [{ ...values, nutrients: result.candidate.nutrients }]).catch(() => {});
     onSaved?.(result.candidate);
   }
   return (
@@ -2226,6 +2231,9 @@ function NutritionLookupPanel({ captured, onApplyFood, onApplyFacts, onUploadLab
   const [remoteStatus, setRemoteStatus] = useState('');
   const [searching, setSearching] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState({ query: '', candidates: [] });
+  const [myFoods, setMyFoods] = useState(() => listCustomFoods());
+  const [editingFood, setEditingFood] = useState(null);
+  const [searchDegraded, setSearchDegraded] = useState(false);
   const activeQuery = submittedQuery && submittedQuery === query.trim() ? submittedQuery : '';
   const localCandidates = useMemo(() => (activeQuery ? createNutritionSearchCandidates(activeQuery) : []), [activeQuery]);
   const remoteCandidates = remoteSearch.query === activeQuery ? remoteSearch.candidates : [];
@@ -2259,16 +2267,19 @@ function NutritionLookupPanel({ captured, onApplyFood, onApplyFacts, onUploadLab
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.ok) {
         setRemoteSearch({ query: searchTerm, candidates: [] });
-        setRemoteStatus(payload.message || '서버 검색을 사용할 수 없습니다');
+        setSearchDegraded(true);
+        setRemoteStatus('검색 서버가 잠시 안 돼요. 직접 등록·자주 먹는 음식은 가능해요.');
         return;
       }
+      setSearchDegraded(Boolean(payload.meta?.degraded));
 
       const nextCandidates = (payload.candidates || []).map(normalizeRemoteCandidate).filter(Boolean);
       setRemoteSearch({ query: searchTerm, candidates: nextCandidates });
       setRemoteStatus(nextCandidates.length ? `공식 후보 ${nextCandidates.length}개` : '공식 후보 없음');
     } catch {
       setRemoteSearch({ query: searchTerm, candidates: [] });
-      setRemoteStatus('서버 검색을 사용할 수 없습니다');
+      setSearchDegraded(true);
+      setRemoteStatus('검색 서버가 잠시 안 돼요. 직접 등록·자주 먹는 음식은 가능해요.');
     } finally {
       setSearching(false);
     }
@@ -2339,6 +2350,38 @@ function NutritionLookupPanel({ captured, onApplyFood, onApplyFacts, onUploadLab
           </div>
         </form>
 
+      {myFoods.length ? <div className="grid gap-2">
+        <p className="text-sm font-black text-slate-700">자주 먹는 음식 · 내 음식</p>
+        <div className="flex flex-wrap gap-2">
+          {myFoods.slice(0, 8).map((food) => (
+            <button key={food.id} type="button" onClick={() => onApplyFood(toCustomFoodCandidate(food))}
+              className="min-h-11 rounded-full border border-teal-200 bg-white px-4 text-sm font-black text-teal-800">
+              {food.name} · {food.nutrients.calories}kcal
+            </button>
+          ))}
+        </div>
+        <details className="meal-details"><summary>내 음식 관리 (수정·삭제)</summary>
+          <div className="grid gap-2">
+            {myFoods.map((food) => (
+              <div key={food.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-3">
+                <span className="text-sm font-black">{food.name} · {food.servingAmount}{food.servingUnit} · {food.nutrients.calories}kcal</span>
+                <span className="flex gap-2">
+                  <button type="button" className="min-h-11 rounded-lg border border-slate-300 px-3 text-sm font-black"
+                    onClick={() => setEditingFood(food)}>숫자 수정</button>
+                  <button type="button" className="min-h-11 rounded-lg border border-red-200 px-3 text-sm font-black text-red-700"
+                    onClick={() => { deleteCustomFood(food.id); setMyFoods(listCustomFoods()); if (editingFood?.id === food.id) setEditingFood(null); }}>삭제</button>
+                </span>
+              </div>
+            ))}
+            {editingFood ? <CustomFoodForm key={editingFood.id} initialValues={{
+              name: editingFood.name, servingAmount: editingFood.servingAmount, servingUnit: editingFood.servingUnit,
+              calories: editingFood.nutrients.calories, carb: editingFood.nutrients.carb ?? '', protein: editingFood.nutrients.protein ?? '', fat: editingFood.nutrients.fat ?? '',
+            }} onSaved={() => { setMyFoods(listCustomFoods()); setEditingFood(null); }} /> : null}
+          </div>
+        </details>
+      </div> : null}
+      {searchDegraded ? <p className="rounded-lg bg-amber-50 p-3 text-sm font-black text-amber-800" role="status">검색 서버가 잠시 안 돼요. 직접 등록·자주 먹는 음식은 가능해요.</p> : null}
+
       {activeQuery ? <div className="grid gap-2">
         {candidates.length ? (
           candidates.map((candidate) => (
@@ -2408,7 +2451,7 @@ function NutritionLookupPanel({ captured, onApplyFood, onApplyFacts, onUploadLab
 
       {activeQuery ? (
         <details className="meal-details" open={!candidates.length || undefined}><summary>DB에 없는 음식 직접 등록하기</summary>
-          <CustomFoodForm initialName={activeQuery} onSaved={(saved) => onApplyFood(saved)} />
+          <CustomFoodForm initialName={activeQuery} onSaved={(saved) => { setMyFoods(listCustomFoods()); onApplyFood(saved); }} />
         </details>
       ) : null}
 
