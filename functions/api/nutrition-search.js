@@ -13,7 +13,16 @@ export async function onRequestOptions() {
   return new Response(null, { headers: jsonHeaders });
 }
 
-export async function onRequestGet({ request, env, ctx }) {
+export async function onRequestGet(context) {
+  try {
+    return await handleSearch(context || {});
+  } catch (error) {
+    console.error('nutrition-search failed', error?.message || error);
+    return json({ ok: false, code: 'search_unavailable', message: '검색 서버가 잠시 안 돼요. 직접 등록·자주 먹는 음식은 계속 사용할 수 있어요.', candidates: [], meta: { degraded: true } }, 503);
+  }
+}
+
+async function handleSearch({ request, env, waitUntil }) {
   const url = new URL(request.url);
   const query = String(url.searchParams.get('q') || '').trim();
   const limit = clamp(Number(url.searchParams.get('limit') || 8), 1, 20);
@@ -32,25 +41,41 @@ export async function onRequestGet({ request, env, ctx }) {
         ok: false,
         message: '서버 영양 DB가 아직 연결되지 않았습니다.',
         candidates: [],
+        code: 'search_unavailable',
+        meta: { official: 'unavailable', publicExact: 'unavailable', publicMatch: 'unavailable', degraded: true },
       },
       503,
     );
   }
 
-  const cache = caches.default;
+  const cache = globalThis.caches?.default || null;
   // 캐시 키를 정규화(공백 제거·소문자·limit 고정)해 표기만 다른 같은 검색어가
   // 각각 D1을 타지 않게 한다.
   const cacheUrl = new URL(url.origin + url.pathname);
   cacheUrl.searchParams.set('q', compactText(query).toLowerCase());
   cacheUrl.searchParams.set('limit', String(limit));
   const cacheKey = new Request(cacheUrl.toString(), request);
-  const cached = await cache.match(cacheKey);
-  if (cached) return cached;
+  if (cache) {
+    try {
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+    } catch (error) {
+      console.error('nutrition-search cache match failed', error?.message || error);
+    }
+  }
 
-  const [officialRows, publicRows] = await Promise.all([
+  const [official, publicResult] = await Promise.all([
     searchOfficialMenus(env.NUTRITION_DB, query, limit),
     searchPublicFoods(env.NUTRITION_DB, query, limit),
   ]);
+  const officialRows = official.rows;
+  const publicRows = publicResult.rows;
+  const meta = {
+    official: official.status,
+    publicExact: publicResult.exactStatus,
+    publicMatch: publicResult.matchStatus,
+    degraded: official.status !== 'ok' || publicResult.exactStatus !== 'ok' || publicResult.matchStatus === 'unavailable',
+  };
 
   const normalizedQuery = compactText(query).toLowerCase();
   const exactPublicRows = publicRows.filter((row) => compactText(row.food_name).toLowerCase() === normalizedQuery);
@@ -63,9 +88,15 @@ export async function onRequestGet({ request, env, ctx }) {
     ...remainingPublicRows.map(toPublicFoodCandidate),
   ].slice(0, limit);
 
-  const response = json({ ok: true, query, candidates });
+  const response = json({ ok: true, query, candidates, meta });
   response.headers.set('cache-control', `public, max-age=${EDGE_CACHE_SECONDS}`);
-  ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  if (cache && !meta.degraded) {
+    const put = Promise.resolve().then(() => cache.put(cacheKey, response.clone())).catch((error) => {
+      console.error('nutrition-search cache put failed', error?.message || error);
+    });
+    if (typeof waitUntil === 'function') waitUntil(put);
+    else await put;
+  }
   return response;
 }
 
@@ -121,9 +152,10 @@ async function searchOfficialMenus(db, query, limit) {
       .bind(like, like, compactLike, like, query, query, like, like, limit)
       .all();
     logRowsRead('official', result);
-    return result.results || [];
-  } catch {
-    return [];
+    return { rows: result.results || [], status: 'ok' };
+  } catch (error) {
+    console.error('nutrition-search official failed', error?.message || error);
+    return { rows: [], status: 'unavailable' };
   }
 }
 
@@ -171,24 +203,29 @@ async function searchPublicFoods(db, query, limit) {
   //   비우고 공식 메뉴 결과는 그대로 반환해, 한도를 태우며 조용히 도는 일을 막는다.
   //   (마이그레이션 0002_public_foods_fts.sql 적용 여부는 운영 DB에서 확인할 것)
   const normalized = normalizeSearchText(query);
-  if (!normalized) return [];
+  if (!normalized) return { rows: [], exactStatus: 'ok', matchStatus: 'ok' };
 
   // FTS 조회가 실패해도 완전일치 결과는 살린다(둘을 따로 잡는다).
-  const [exactRows, matchedRows] = await Promise.all([
-    searchPublicFoodsExact(db, query, normalized).catch((error) => {
+  const useFts = [...normalized].length >= 3;
+  const [exact, matched] = await Promise.all([
+    searchPublicFoodsExact(db, query, normalized).then((rows) => ({ rows, status: 'ok' })).catch((error) => {
       console.error('nutrition-search public exact failed', error?.message || error);
-      return [];
+      return { rows: [], status: 'unavailable' };
     }),
-    ([...normalized].length >= 3
+    (useFts
       ? searchPublicFoodsFts(db, query, normalized, limit)
       : searchPublicFoodsPrefix(db, query, normalized, limit)
-    ).catch((error) => {
+    ).then((rows) => ({ rows, status: useFts ? 'fts' : 'prefix' })).catch((error) => {
       console.error('nutrition-search public match failed', error?.message || error);
-      return [];
+      return { rows: [], status: 'unavailable' };
     }),
   ]);
-  const seen = new Set(exactRows.map((row) => row.food_id));
-  return [...exactRows, ...matchedRows.filter((row) => !seen.has(row.food_id))].slice(0, limit);
+  const seen = new Set(exact.rows.map((row) => row.food_id));
+  return {
+    rows: [...exact.rows, ...matched.rows.filter((row) => !seen.has(row.food_id))].slice(0, limit),
+    exactStatus: exact.status,
+    matchStatus: matched.status,
+  };
 }
 
 async function searchPublicFoodsExact(db, query, normalized) {

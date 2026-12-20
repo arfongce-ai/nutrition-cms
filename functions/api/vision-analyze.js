@@ -30,6 +30,8 @@ export async function onRequestPost({ request, env }) {
   let provider = '';
   let quotaExceeded = false;
   let aiError = null;
+  let parseRetried = false;
+  let rawCount = 0;
 
   if (env.AI) {
     try {
@@ -66,6 +68,7 @@ export async function onRequestPost({ request, env }) {
   // 응답은 왔는데 JSON 파싱이 깨진 경우에만 무료 모델로 1회 재시도한다.
   // (음식이 정말 없어서 빈 배열인 경우까지 재시도하면 무료 한도만 두 배로 쓴다.)
   if (env.AI && outputText && !parsed && !quotaExceeded) {
+    parseRetried = true;
     try {
       const retry = await env.AI.run('@cf/google/gemma-4-26b-a4b-it', {
         messages: [
@@ -84,8 +87,10 @@ export async function onRequestPost({ request, env }) {
       const retryText = extractWorkersAiText(retry);
       const retryParsed = parseJsonObject(retryText);
       if (retryParsed) { outputText = retryText; parsed = retryParsed; provider = 'cloudflare-gemma-fast'; }
+      else aiError = aiError || new Error('vision_parse_failed');
     } catch (error) {
       quotaExceeded = quotaExceeded || isAiQuotaError(error);
+      aiError = aiError || error;
       console.error('Cloudflare Gemma vision retry failed', error);
     }
   }
@@ -118,6 +123,7 @@ export async function onRequestPost({ request, env }) {
   const hasOnlyLowConfidenceFoods = parsedFoods.length > 0 && !parsedFoods.some((food) => Number(food?.confidence || 0) >= 0.6);
 
   if ((!parsedFoods.length || hasOnlyLowConfidenceFoods) && env.OPENAI_API_KEY) {
+   try {
     const response = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: {
@@ -160,11 +166,22 @@ export async function onRequestPost({ request, env }) {
     outputText = extractOutputText(payload);
     parsed = parseJsonObject(outputText);
     provider = 'openai';
+    if (!parsed) {
+      return json({ ok: false, code: 'vision_parse_failed', message: '사진 분석 결과를 읽지 못했어요. 다시 시도하거나 직접 검색해 주세요.', meta: { provider, rawCount: 0, keptCount: 0, parseRetried, quotaExceeded } }, 502);
+    }
+   } catch (error) {
+    console.error('OpenAI vision failed', error?.message || error);
+    return json({ ok: false, code: 'vision_provider_error', message: '비전 분석 요청에 실패했습니다. 잠시 후 다시 시도해주세요.', meta: { provider: 'openai', rawCount: 0, keptCount: 0, parseRetried, quotaExceeded } }, 502);
+   }
   }
 
   parsed = parsed || parseJsonObject(outputText);
+  if (outputText && !parsed) {
+    return json({ ok: false, code: 'vision_parse_failed', message: '사진 분석 결과를 읽지 못했어요. 다시 시도하거나 직접 검색해 주세요.', meta: { provider, rawCount: 0, keptCount: 0, parseRetried, quotaExceeded } }, 502);
+  }
+  rawCount = Array.isArray(parsed?.foods) ? parsed.foods.length : 0;
   const foods = normalizeVisionFoods(parsed?.foods, provider);
-  return json({ ok: true, provider, foods, reason: String(parsed?.reason || '').slice(0, 200) });
+  return json({ ok: true, provider, foods, reason: String(parsed?.reason || '').slice(0, 200), meta: { provider, rawCount, keptCount: foods.length, parseRetried, quotaExceeded } });
 }
 
 function createRecognitionPrompt() {

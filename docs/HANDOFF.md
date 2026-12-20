@@ -50,6 +50,13 @@
 ## 작업 로그
 최신 항목이 위. 형식을 그대로 복사해서 쓴다.
 
+### 2026-12-20 · Muse · 한끼코치 검색 500·vision 에러·익명 데이터·내 음식 UI
+- 한 일: 검색 Pages 컨텍스트 ctx 오류 수정+meta/degraded+캐시 방어, vision 파싱/제공자 에러 분리+meta, 익명 인식 이벤트·직접등록 검토 큐(마이그레이션 0003 파일만, 운영 미적용), 자주 먹는 음식/내 음식 관리 UI, 학습 요약 topCorrections
+- 변경 파일: functions/api/nutrition-search.js, vision-analyze.js, recognition-events.js, migrations/0003, src/App.jsx, src/services/recognitionEventSync.js, recognitionLearningStore.js, tests 3종
+- 테스트: npm test 84/84, npm run build 성공
+- 남은 위험: 병합·배포 전이라 운영 검색 500은 그대로. 마이그레이션 0002/0003 운영 적용은 별도 승인. 정확도는 한식 100끼 측정 전 미확정
+- 다음에 할 일: PR 검토 후 병합·배포 승인, 배포 후 meta로 FTS 상태 확인, 실기기 왕복·맥주 등록 확인
+
 ### YYYY-MM-DD HH:MM · 도구(Codex/Claude Code) · 한 줄 요약
 - 한 일:
 - 변경 파일:

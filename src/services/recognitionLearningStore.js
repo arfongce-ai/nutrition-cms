@@ -83,11 +83,20 @@ export function readRecognitionLearningSummary() {
   const events = readLearningEvents();
   const observations = events.filter((event) => event.type === 'observation');
   const corrections = events.filter((event) => event.type === 'correction');
+  const tally = new Map();
+  for (const event of corrections) {
+    const key = `${event.recognizedName} → ${event.correctedName}`;
+    tally.set(key, (tally.get(key) || 0) + 1);
+  }
+  const topCorrections = [...tally.entries()]
+    .sort((a, b) => b[1] - a[1]).slice(0, 5)
+    .map(([pair, count]) => ({ pair, count }));
   return {
     events: events.length,
     observations: observations.length,
     corrections: corrections.length,
     correctionRate: observations.length ? Math.round((corrections.length / observations.length) * 100) : 0,
+    topCorrections,
   };
 }
 

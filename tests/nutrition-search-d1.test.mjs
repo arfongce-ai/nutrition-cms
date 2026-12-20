@@ -40,23 +40,28 @@ function mockDb({ failMatch = false } = {}) {
   };
 }
 
-async function search(query, db) {
+async function search(query, db, { cacheMode = 'ok' } = {}) {
   const cacheKeys = [];
-  globalThis.caches = {
+  const waits = [];
+  if (cacheMode === 'none') delete globalThis.caches;
+  else globalThis.caches = {
     default: {
       async match(key) {
         cacheKeys.push(key.url);
+        if (cacheMode === 'throw') throw new Error('cache down');
         return null;
       },
-      async put() {},
+      async put() { if (cacheMode === 'throw') throw new Error('cache down'); },
     },
   };
+  // 실제 Pages Functions 컨텍스트 모양: waitUntil 직접 전달, ctx 없음.
   const response = await onRequestGet({
     request: new Request(`https://example.test/api/nutrition-search?q=${encodeURIComponent(query)}&limit=8`),
     env: { NUTRITION_DB: db },
-    ctx: { waitUntil() {} },
+    waitUntil(promise) { waits.push(promise); },
   });
-  return { body: await response.json(), cacheKeys };
+  await Promise.allSettled(waits);
+  return { response, body: await response.json(), cacheKeys };
 }
 
 test('3글자 이상은 trigram MATCH 1회 + matched 상한으로 검색한다', async () => {
@@ -95,4 +100,36 @@ test('캐시 키는 공백·대소문자 표기와 무관하게 정규화된다'
   const first = await search('김치 찌개', mockDb());
   const second = await search('김치찌개', mockDb());
   assert.equal(first.cacheKeys[0], second.cacheKeys[0]);
+});
+
+
+test('Pages 컨텍스트(ctx 없음)에서도 200과 meta를 반환한다', async () => {
+  const { response, body } = await search('김치찌개', mockDb());
+  assert.equal(response.status, 200);
+  assert.equal(body.ok, true);
+  assert.deepEqual(body.meta, { official: 'ok', publicExact: 'ok', publicMatch: 'fts', degraded: false });
+});
+
+test('캐시가 없거나 캐시 예외여도 검색은 죽지 않는다', async () => {
+  for (const cacheMode of ['none', 'throw']) {
+    const { response, body } = await search('김치찌개', mockDb(), { cacheMode });
+    assert.equal(response.status, 200, cacheMode);
+    assert.equal(body.candidates[0].name, '김치찌개');
+  }
+});
+
+test('FTS 실패는 meta.degraded로 드러나고 완전일치는 유지된다', async () => {
+  const { body } = await search('김치찌개', mockDb({ failMatch: true }));
+  assert.equal(body.meta.publicMatch, 'unavailable');
+  assert.equal(body.meta.degraded, true);
+  assert.deepEqual(body.candidates.map((c) => c.name), ['김치찌개']);
+});
+
+test('D1 전체 실패여도 1101이 아니라 JSON으로 응답한다', async () => {
+  const db = { prepare() { return { bind() { return { async all() { throw new Error('d1 down'); } }; } }; } };
+  const { response, body } = await search('김치찌개', db);
+  assert.equal(response.status, 200);
+  assert.equal(body.ok, true);
+  assert.deepEqual(body.candidates, []);
+  assert.equal(body.meta.degraded, true);
 });
