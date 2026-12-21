@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fetchTextWithRetry, isBlockedError, reportBlockedAndSkip } from './lib/fetchWithRetry.mjs';
 
 const rootDir = process.cwd();
 const productPath = path.join(rootDir, 'data', 'official-products.json');
@@ -31,19 +32,12 @@ const MAX_PAGES_PER_CATEGORY = 20; // 안전장치 — 실제로는 보통 1~3�
 const allImported = [];
 const sourceSummaries = [];
 
+try {
 for (const tag of CATEGORY_TAGS) {
   let categoryCount = 0;
   for (let page = 1; page <= MAX_PAGES_PER_CATEGORY; page += 1) {
     const sourceUrl = `https://composecoffee.com/compose?search_tag=${encodeURIComponent(tag)}&tab=nutrition&page=${page}`;
-    const response = await fetch(sourceUrl, {
-      headers: { accept: 'text/html,application/xhtml+xml', 'user-agent': 'MOMGAGYM nutrition DB importer' },
-    });
-
-    if (!response.ok) {
-      throw new Error(`컴포즈커피 공식 메뉴(${tag} ${page}페이지)를 불러오지 못했습니다. HTTP ${response.status}`);
-    }
-
-    const html = new TextDecoder('utf-8').decode(await response.arrayBuffer());
+    const html = await fetchTextWithRetry(sourceUrl);
     const rows = parseTablePage(html, { category: tag, sourceUrl });
     if (rows.length === 0) break; // 이 카테고리의 마지막 페이지를 지나침 — 다음 카테고리로.
 
@@ -51,6 +45,16 @@ for (const tag of CATEGORY_TAGS) {
     allImported.push(...rows);
   }
   sourceSummaries.push({ tag, count: categoryCount });
+}
+} catch (error) {
+  // 공식 사이트가 해외(US) 접속을 403으로 차단한다(2026-12-21 확인). GitHub 실행
+  // 서버가 미국이라 매일 막히므로, 실패로 끝내지 않고 경고만 남기고 기존 데이터를
+  // 유지한다. 국내 실행 환경이 생기면 이 처리는 자동으로 필요 없어진다.
+  if (isBlockedError(error)) {
+    reportBlockedAndSkip(brand, error);
+    process.exit(0);
+  }
+  throw error;
 }
 
 const totalParsed = allImported.length;

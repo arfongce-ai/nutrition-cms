@@ -50,6 +50,13 @@
 ## 작업 로그
 최신 항목이 위. 형식을 그대로 복사해서 쓴다.
 
+### 2026-12-21 · Muse · 브랜드 임포터 5개 실패 수정 (PR만, 병합 전)
+- 한 일: 공통 fetch 재시도(브라우저 헤더+백오프, 403 차단 구분) 추가. 커피빈 재시도, 배스킨라빈스 상세 1건 실패 시 건너뛰고 기존값 유지, 마이프로틴 영어·제공량·나뉜 표 파싱 확장(실행 확인 6→21개, 최소 기준 30→20), 컴포즈·크리스피크림 403 차단 시 경고만 남기고 기존 데이터 유지(점검 스크립트도 blocked로 정상 종료)
+- 변경 파일: scripts/lib/fetchWithRetry.mjs, scripts/lib/myproteinNutrition.mjs, scripts/import-{coffeebean,baskinrobbins,myprotein,compose,krispy-kreme}-*.mjs, scripts/check-brand-menu-changes.mjs, tests/brand-importer-fetch.test.mjs
+- 테스트: npm test 93/93, npm run build 성공. 실실행: 커피빈 91개, 배스킨라빈스 150개(건너뜀 0), 마이프로틴 21개, 컴포즈·크리스피크림 차단 경고 후 정상 종료(데이터 무변경 확인 후 되돌림)
+- 남은 위험: 컴포즈·크리스피크림은 해외 IP·봇 차단이라 국내 실행 환경 없이는 갱신 불가(경고만 남음). 마이프로틴 제공량 역산값은 열량 비율 기반이라 검수 필요
+- 다음에 할 일: PR 검토 후 병합 승인, 병합 다음날 자동점검에서 5개 브랜드 결과 확인
+
 ### 2026-12-20 · Muse · 한끼코치 검색 500·vision 에러·익명 데이터·내 음식 UI
 - 한 일: 검색 Pages 컨텍스트 ctx 오류 수정+meta/degraded+캐시 방어, vision 파싱/제공자 에러 분리+meta, 익명 인식 이벤트·직접등록 검토 큐(마이그레이션 0003 파일만, 운영 미적용), 자주 먹는 음식/내 음식 관리 UI, 학습 요약 topCorrections
 - 변경 파일: functions/api/nutrition-search.js, vision-analyze.js, recognition-events.js, migrations/0003, src/App.jsx, src/services/recognitionEventSync.js, recognitionLearningStore.js, tests 3종
