@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fetchTextWithRetry } from './lib/fetchWithRetry.mjs';
 
 const rootDir = process.cwd();
 const productPath = path.join(rootDir, 'data', 'official-products.json');
@@ -40,18 +41,10 @@ const sourceSummaries = [];
 
 for (const { id, label } of CATEGORY_PAGES) {
   const sourceUrl = `https://www.coffeebeankorea.com/menu/list.asp?category=${id}`;
-  const response = await fetch(sourceUrl, {
-    headers: {
-      accept: 'text/html,application/xhtml+xml',
-      'user-agent': 'MOMGAGYM nutrition DB importer',
-    },
+  // 기본 헤더로는 연결이 끊기고 브라우저 헤더로도 간헐적으로 끊겨 재시도한다(2026-12-21 확인).
+  const html = await fetchTextWithRetry(sourceUrl, {
+    onRetry: ({ attempt }) => console.error(`[재시도] 커피빈 ${label} ${attempt}회 실패, 다시 시도`),
   });
-
-  if (!response.ok) {
-    throw new Error(`커피빈 공식 메뉴(${label})를 불러오지 못했습니다. HTTP ${response.status}`);
-  }
-
-  const html = new TextDecoder('utf-8').decode(await response.arrayBuffer());
   const parsed = parseCategoryPage(html, { category: label, sourceUrl });
   sourceSummaries.push({ label, sourceUrl, count: parsed.length });
   allImported.push(...parsed);

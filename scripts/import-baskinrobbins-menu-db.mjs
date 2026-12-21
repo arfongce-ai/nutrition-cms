@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fetchTextWithRetry } from './lib/fetchWithRetry.mjs';
 
 const rootDir = process.cwd();
 const productPath = path.join(rootDir, 'data', 'official-products.json');
@@ -52,6 +53,7 @@ const NUTRIENT_FIELD_MAP = [
 
 const allImported = [];
 const sourceSummaries = [];
+const skippedDetailUrls = [];
 let hadRangeValue = false;
 
 for (const cat of LIST_CATEGORIES) {
@@ -62,7 +64,15 @@ for (const cat of LIST_CATEGORIES) {
   let count = 0;
   for (const { seq, koreanName } of seqNamePairs) {
     const detailUrl = `${baseUrl}${cat.detailPath}${seq}`;
-    const detailHtml = await fetchText(detailUrl);
+    let detailHtml;
+    try {
+      detailHtml = await fetchText(detailUrl);
+    } catch (error) {
+      // 상세 1건 실패로 전체를 중단하지 않는다. 해당 상품은 기존 데이터를 유지한다.
+      console.error(`[경고] 배스킨라빈스 상세 건너뜀(${detailUrl}): ${error.message}`);
+      skippedDetailUrls.push(detailUrl);
+      continue;
+    }
     const entries = cat.multi ? parseMultiSizeDetail(detailHtml, koreanName) : parseSingleDetail(detailHtml, koreanName);
 
     // 같은 페이지에서 상품명이 겹치면(=사이즈/핫·아이스 변형) 사이트 내부 코드(예: "H_L")를 붙여 구분한다.
@@ -118,6 +128,12 @@ const imported = [...unique.values()];
 const database = JSON.parse(await fs.readFile(productPath, 'utf8'));
 const currentProducts = Array.isArray(database.products) ? database.products : [];
 const preserved = currentProducts.filter((product) => product.brand !== brand);
+// 상세 조회에 실패한 상품은 기존 값을 그대로 유지한다(삭제된 것처럼 보이지 않게).
+const importedKeys = new Set(imported.map((p) => `${p.category}|${p.productName}`));
+const keptFromSkipped = currentProducts.filter(
+  (p) => p.brand === brand && skippedDetailUrls.includes(p.sourceUrl) && !importedKeys.has(`${p.category}|${p.productName}`),
+);
+imported.push(...keptFromSkipped);
 
 database.updatedAt = new Date().toISOString().slice(0, 10);
 database.products = [...preserved, ...imported];
@@ -126,21 +142,16 @@ await fs.writeFile(productPath, `${JSON.stringify(database, null, 2)}\n`, 'utf8'
 
 console.log(
   JSON.stringify(
-    { ok: true, brand, imported: imported.length, totalProducts: database.products.length, sources: sourceSummaries, hadRangeValue },
+    { ok: true, brand, imported: imported.length, totalProducts: database.products.length, sources: sourceSummaries, hadRangeValue, skippedDetails: skippedDetailUrls.length },
     null,
     2,
   ),
 );
 
 async function fetchText(url) {
-  const response = await fetch(url, {
-    headers: { accept: 'text/html,application/xhtml+xml', 'user-agent': 'MOMGAGYM nutrition DB importer' },
-  });
-  if (!response.ok) {
-    throw new Error(`배스킨라빈스 공식 페이지를 불러오지 못했습니다(${url}). HTTP ${response.status}`);
-  }
   // 이 사이트는 UTF-8로 서비스됨(도미노피자처럼 EUC-KR이 아님 — Claude in Chrome으로 확인, 2026-10-20).
-  return new TextDecoder('utf-8').decode(await response.arrayBuffer());
+  // 상세 페이지가 159개라 간헐적 연결 끊김에 재시도가 필요하다(2026-12-21).
+  return fetchTextWithRetry(url);
 }
 
 // 목록 페이지(list.php / list_subcategory.php)에서 <a class="menu-list__link" href="…seq=N">

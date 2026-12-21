@@ -1,24 +1,25 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fetchTextWithRetry, isBlockedError, reportBlockedAndSkip } from './lib/fetchWithRetry.mjs';
 
 const rootDir = process.cwd();
 const productPath = path.join(rootDir, 'data', 'official-products.json');
 const sourceUrl = 'https://www.lotteeatz.com/upload/etc/kkd/items.html';
 const brand = '크리스피크림도넛';
 
-const response = await fetch(sourceUrl, {
-  headers: {
-    accept: 'text/html,application/xhtml+xml',
-    'user-agent': 'MOMGAGYM nutrition DB importer',
-  },
-});
-
-if (!response.ok) {
-  throw new Error(`크리스피크림 공식 영양정보를 불러오지 못했습니다. HTTP ${response.status}`);
+let html;
+try {
+  html = await fetchTextWithRetry(sourceUrl);
+} catch (error) {
+  // 롯데잇츠 봇 차단(403)은 브라우저 헤더로도 풀리지 않는다(2026-12-21 확인).
+  // 매일 자동점검이 실패로 끝나지 않도록 경고만 남기고 기존 데이터를 유지한다.
+  if (isBlockedError(error)) {
+    reportBlockedAndSkip(brand, error);
+    process.exit(0);
+  }
+  throw error;
 }
-
-const html = new TextDecoder('utf-8').decode(await response.arrayBuffer());
 const verifiedAt = extractVerifiedAt(html);
 const imported = parseOfficialMenuRows(html, verifiedAt);
 

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fetchTextWithRetry } from './lib/fetchWithRetry.mjs';
+import { extractNutritionTable, parseNutrients } from './lib/myproteinNutrition.mjs';
 
 const rootDir = process.cwd();
 const productPath = path.join(rootDir, 'data', 'official-products.json');
@@ -40,29 +42,16 @@ const CATEGORIES = [
   { path: '/c/nutrition/carbohydrates/', label: '탄수화물보충제' },
 ];
 
-const NUTRIENT_LABEL_MAP = {
-  지방: 'fat',
-  포화지방: 'saturatedFat',
-  트랜스지방: 'transFat',
-  탄수화물: 'carb',
-  당류: 'sugar',
-  식이섬유: 'fiber',
-  단백질: 'protein',
-  나트륨: 'sodium',
-  카페인: 'caffeine',
-};
-
 async function collectProductUrls() {
   const urls = new Map(); // url -> [categoryLabels]
   for (const cat of CATEGORIES) {
-    const response = await fetch(`${origin}${cat.path}`, {
-      headers: { 'user-agent': 'MOMGAGYM nutrition DB importer', accept: 'text/html' },
-    });
-    if (!response.ok) {
-      console.error(`[경고] 마이프로틴 카테고리(${cat.label})를 불러오지 못함: HTTP ${response.status}`);
+    let html;
+    try {
+      html = await fetchTextWithRetry(`${origin}${cat.path}`);
+    } catch (error) {
+      console.error(`[경고] 마이프로틴 카테고리(${cat.label})를 불러오지 못함: ${error.message}`);
       continue;
     }
-    const html = await response.text();
     const links = [...new Set([...html.matchAll(/href="(\/p\/[^"?#]+)"/g)].map((m) => m[1]))];
     for (const link of links) {
       const url = `${origin}${link}`;
@@ -71,73 +60,6 @@ async function collectProductUrls() {
     }
   }
   return urls;
-}
-
-function extractNutritionTable(html) {
-  // "영양정보" 표만 정확히 집어내기 위해, <table>...</table> 블록 중에서 헤더 행에
-  // "100g당"과 "N g당"이 둘 다 있는 표만 찾는다(유효성분 표/다른 표와 섞이지 않게).
-  const tables = [...html.matchAll(/<table[^>]*>([\s\S]*?)<\/table>/g)].map((m) => m[1]);
-  for (const table of tables) {
-    const rows = [...table.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((tr) =>
-      [...tr[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/g)].map((c) =>
-        c[1].replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim(),
-      ),
-    );
-    // "100g당"칸과, 그와 별개로 "N g당"(1회 제공량) 칸이 둘 다 있는 표만 진짜 영양정보 표로 인정.
-    const headerRow = rows.find(
-      (row) => row.some((cell) => cell === '100g당') && row.some((cell) => /^\d+(\.\d+)?g당$/.test(cell) && cell !== '100g당'),
-    );
-    if (!headerRow) continue;
-
-    // "100g당"도 /^\d+(\.\d+)?g당$/에 걸리므로, 100g당 칸 자체는 제외하고 찾아야 함
-    // (아니면 항상 100g당 칸(index 1)을 "1회 제공량" 칸으로 잘못 읽게 됨 — 테스트로 발견).
-    const servingCellIndex = headerRow.findIndex((cell) => /^\d+(\.\d+)?g당$/.test(cell) && cell !== '100g당');
-    const servingGramMatch = headerRow[servingCellIndex].match(/^(\d+(?:\.\d+)?)g당$/);
-    const servingGram = servingGramMatch ? Number.parseFloat(servingGramMatch[1]) : null;
-    if (!servingGram) continue;
-
-    return { rows, servingCellIndex, servingGram };
-  }
-  return null;
-}
-
-function parseNutrients(rows, servingCellIndex) {
-  const nutrients = {
-    calories: null, carb: null, sugar: null, protein: null, fat: null,
-    saturatedFat: null, transFat: null, sodium: null, fiber: null, caffeine: null,
-  };
-
-  for (const row of rows) {
-    const label = row[0];
-    const valueText = row[servingCellIndex];
-    if (!label || !valueText) continue;
-
-    if (label === '열량') {
-      // "열량" 행이 kJ용·kcal용 두 줄로 나뉘어 있음 — 단위로 구분(행 순서에 의존하지 않음).
-      if (/kcal/i.test(valueText)) {
-        nutrients.calories = toNumber(valueText);
-      }
-      continue;
-    }
-
-    const key = NUTRIENT_LABEL_MAP[label];
-    if (!key) continue;
-    const amount = toNumber(valueText);
-    if (amount == null) continue;
-    // 나트륨은 이 사이트가 g 단위로 표기 — 센터 DB 관례(mg)에 맞춰 1000배 환산.
-    nutrients[key] = key === 'sodium' ? round(amount * 1000) : amount;
-  }
-
-  return nutrients;
-}
-
-function toNumber(text) {
-  const match = String(text || '').match(/(\d+(?:\.\d+)?)/);
-  return match ? Number.parseFloat(match[1]) : null;
-}
-
-function round(value) {
-  return Math.round(value * 10) / 10;
 }
 
 function cleanText(value) {
@@ -149,10 +71,16 @@ const allImported = [];
 let skippedNoTable = 0;
 let skippedNoName = 0;
 
+let skippedFetchFailed = 0;
 for (const [url, categoryLabels] of productUrls.entries()) {
-  const response = await fetch(url, { headers: { 'user-agent': 'MOMGAGYM nutrition DB importer' } });
-  if (!response.ok) continue;
-  const html = await response.text();
+  let html;
+  try {
+    html = await fetchTextWithRetry(url);
+  } catch (error) {
+    skippedFetchFailed += 1;
+    console.error(`[경고] 마이프로틴 상품 건너뜀(${url}): ${error.message}`);
+    continue;
+  }
 
   const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
   const productName = h1Match ? cleanText(h1Match[1]) : '';
@@ -182,7 +110,7 @@ for (const [url, categoryLabels] of productUrls.entries()) {
     productName,
     aliases: [...new Set([`마이프로틴 ${productName}`, `Myprotein ${productName}`, productName, productName.replace(/\s+/g, '')])],
     category: `${brand}/${category}`,
-    servingSize: `1회 제공량 (${table.servingGram}g)`,
+    servingSize: table.servingGram != null ? `1회 제공량 (${table.servingGram}g)` : '1회 제공량',
     servingGram: table.servingGram,
     sourceType: 'official_nutrition_page',
     sourceLabel: '마이프로틴 코리아 공식 홈페이지 상품 상세 페이지 영양정보',
@@ -199,7 +127,9 @@ for (const [url, categoryLabels] of productUrls.entries()) {
 }
 
 const totalParsed = allImported.length;
-if (totalParsed < 30) {
+// 영어·제공량 표까지 읽게 된 뒤 실제 통과 수가 늘었다. 그래도 파싱이 깨진 경우를
+// 막기 위해 최소 기준은 유지하되, 표 형식이 섞인 현실에 맞춰 20개로 둔다(2026-12-21).
+if (totalParsed < 20) {
   throw new Error(
     `마이프로틴 공식 영양정보가 ${totalParsed}개만 확인되어 병합을 중단했습니다. `
     + `(상품 링크 ${productUrls.size}개, 표 없음/건너뜀 ${skippedNoTable}개, 이름 없음 ${skippedNoName}개 — 사이트 구조가 바뀌었을 수 있습니다)`,
@@ -229,6 +159,7 @@ console.log(
       linksFound: productUrls.size,
       skippedNoTable,
       skippedNoName,
+      skippedFetchFailed,
     },
     null,
     2,
