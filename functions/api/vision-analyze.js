@@ -202,6 +202,10 @@ function createRecognitionPrompt() {
     '음식 자체가 전혀 보이지 않을 때만 foods를 빈 배열로 반환하세요. 설명이나 분석 과정은 출력하지 마세요.',
     '유사 사진 검색을 위해 englishName에는 일반적인 영어 음식명 또는 제품명을 짧게 기록하세요.',
     '같은 음식이 여러 그릇·조각으로 나뉘어 보이면 항목을 나누지 말고 하나로 합쳐 quantity와 estimatedGrams에 합계를 넣으세요. 서로 다른 음식만 별도 항목으로 반환하세요.',
+    '비빔밥·볶음밥·덮밥·김밥·잡채·떡볶이·파스타처럼 한 그릇에 재료가 섞인 요리는 요리명 하나로만 반환하세요. 그 안에 든 밥·나물·고기·계란·채소·소스를 별도 항목으로 쪼개면 칼로리가 중복 계산됩니다. 재료가 별도 그릇에 따로 담겨 있을 때만 별도 항목으로 반환하세요.',
+    '사진에 실제로 보이는 음식만 반환하세요. 한식 상차림에 보통 함께 나오는 반찬이라도 사진에 보이지 않으면 추가하지 마세요. 배경에 있거나 다른 사람 앞에 놓인 음식도 제외하세요. 보이는 음식의 정체가 애매한 경우에만 낮은 confidence로 반환하고, 보이지 않는 음식을 추측으로 만들지 마세요.',
+    '고추장·간장·쌈장·케첩·마요네즈 같은 양념·소스는 별도 음식 항목으로 반환하지 마세요.',
+    '같은 음식을 다른 이름으로 중복 반환하지 마세요(예: 불고기와 소불고기, 밥과 흰쌀밥은 각각 하나만).',
     'quantity가 2 이상이면 estimatedGrams는 1개 무게가 아니라 전체 합계여야 합니다. 낱개 음식(과일·계란·도넛 등)은 개당 무게에 개수를 곱한 값과 크게 어긋나지 않게 하세요.',
     '김치와 깍두기, 된장찌개와 김치찌개, 삶은 계란과 계란프라이처럼 비슷해 보이는 음식은 색·형태·그릇 근거가 있을 때만 구분하고, 근거가 약하면 더 일반적인 이름과 낮은 confidence로 반환하세요.',
     '반드시 JSON만 반환하세요: {"foods":[{"name":"한국어 음식명","englishName":"English food name","brand":"브랜드 또는 빈 문자열","confidence":0부터1,"estimatedGrams":숫자,"quantity":숫자,"unitLabel":"개","foodType":"fruit"}],"reason":"짧은 근거"}',
@@ -283,9 +287,78 @@ function isNonEdibleFoodName(name) {
   return NON_EDIBLE_TERMS.some((term) => normalized.includes(term));
 }
 
+// 같은 음식의 다른 이름. 시범 측정(2026-12-22)에서 불고기/소불고기, 밥/흰쌀밥이
+// 별도 항목으로 와서 중복 계산될 뻔했다. 병합 키를 대표 이름으로 통일한다.
+const VISION_NAME_ALIASES = {
+  소불고기: '불고기',
+  흰쌀밥: '밥',
+  쌀밥: '밥',
+  공기밥: '밥',
+  배추김치: '김치',
+  달걀프라이: '계란프라이',
+  달걀후라이: '계란프라이',
+  계란후라이: '계란프라이',
+};
+
+function cleanedVisionName(name) {
+  return String(name || '').toLowerCase().normalize('NFKC').replace(/[^0-9a-z가-힣]/g, '').replace(/달걀/g, '계란');
+}
+
+function canonicalVisionName(name) {
+  const cleaned = cleanedVisionName(name);
+  return VISION_NAME_ALIASES[cleaned] || cleaned;
+}
+
 function normalizeVisionNameKey(name, brand) {
-  const canonical = String(name || '').toLowerCase().normalize('NFKC').replace(/[^0-9a-z가-힣]/g, '').replace(/달걀/g, '계란');
-  return `${String(brand || '').trim().toLowerCase()}|${canonical}`;
+  return `${String(brand || '').trim().toLowerCase()}|${canonicalVisionName(name)}`;
+}
+
+// 양념·소스는 음식 항목이 아니라 재료다. 다른 음식과 함께 오면 버리고,
+// 그것만 찍힌 사진이면 남긴다(사용자가 직접 확인할 수 있게).
+const CONDIMENT_NAMES = new Set(['고추장', '초고추장', '간장', '쌈장', '된장', '케첩', '마요네즈', '참기름', '들기름', '소금', '설탕']);
+
+// 한 그릇에 재료가 섞인 요리. 모델이 요리명과 재료를 같이 반환하면 재료 쪽을 버려
+// 칼로리 이중계산을 막는다. 재료 패턴은 대표 이름 기준 부분 일치로 본다.
+const COMPOSITE_DISHES = [
+  { dish: '비빔밥', components: ['밥', '불고기', '계란', '나물', '무침', '당근', '시금치', '콩나물', '버섯', '애호박', '오이', '고추장', '고사리', '도라지', '김가루', '소고기', '닭고기'] },
+  { dish: '볶음밥', components: ['밥', '계란', '햄', '새우', '당근', '양파', '완두콩', '옥수수', '파'] },
+  { dish: '덮밥', components: ['밥', '계란', '양파', '소고기', '닭고기', '돼지고기', '새우', '불고기'] },
+  { dish: '오므라이스', components: ['밥', '계란', '케첩', '햄', '양파', '당근'] },
+  { dish: '카레라이스', components: ['밥', '감자', '당근', '양파', '소고기', '돼지고기'] },
+  { dish: '짜장밥', components: ['밥', '감자', '양파', '돼지고기'] },
+  { dish: '김밥', components: ['밥', '김', '단무지', '햄', '계란', '시금치', '당근', '우엉', '맛살', '어묵', '참치', '치즈'] },
+  { dish: '잡채', components: ['당면', '시금치', '당근', '양파', '버섯', '소고기', '계란', '파프리카'] },
+  { dish: '떡볶이', components: ['떡', '어묵', '양배추', '파', '계란'] },
+  { dish: '파스타', components: ['면', '스파게티', '소스', '토마토', '치즈', '새우', '베이컨', '마늘'] },
+  { dish: '스파게티', components: ['면', '파스타', '소스', '토마토', '치즈', '새우', '베이컨', '마늘'] },
+];
+
+function isComponentOf(food, composite) {
+  const name = canonicalVisionName(food.name);
+  if (name.includes(composite.dish)) return false;
+  // 한 글자 재료(김·파·떡·면)는 김치·파스타처럼 다른 음식에 걸리지 않게 정확 일치만 본다.
+  return composite.components.some((term) => name === term || (term.length > 1 && name.includes(term)));
+}
+
+// 혼합 요리의 재료 분해를 억제한다.
+// - 요리명에 밥이 든 요리(비빔밥·볶음밥·덮밥·김밥 등) 옆의 맨밥은 항상 재료로 본다.
+// - 그 외 재료는 2개 이상 같이 왔을 때만 분해 패턴으로 보고 버린다. 재료 하나만
+//   같이 온 경우는 별도 반찬일 수 있어 남긴다(사용자가 확인·삭제 가능).
+function suppressCompositeComponents(foods) {
+  let result = foods;
+  for (const composite of COMPOSITE_DISHES) {
+    const dishItem = result.find((food) => canonicalVisionName(food.name).includes(composite.dish));
+    if (!dishItem) continue;
+    const components = result.filter((food) => food !== dishItem && isComponentOf(food, composite));
+    if (!components.length) continue;
+    const riceOnly = composite.dish.includes('밥');
+    const droppable = components.filter((food) => canonicalVisionName(food.name) === '밥');
+    const rest = components.filter((food) => canonicalVisionName(food.name) !== '밥');
+    const drop = new Set(riceOnly ? droppable : []);
+    if (components.length >= 2) rest.forEach((food) => drop.add(food));
+    if (drop.size) result = result.filter((food) => !drop.has(food));
+  }
+  return result;
 }
 
 // 모델 원본 foods를 정리한다: 중복 병합, 신뢰도순 정렬, 수량-중량 모순 완화.
@@ -317,12 +390,21 @@ export function normalizeVisionFoods(rawFoods, provider = '') {
     existing.estimatedGrams = clamp(existing.estimatedGrams + food.estimatedGrams, 0, 5000);
     existing.confidence = Math.max(existing.confidence, food.confidence);
     existing.position = existing.position || food.position;
+    // 소불고기+불고기처럼 별칭으로 합쳐지면 대표 이름(불고기)을 표시명으로 남긴다.
+    if (VISION_NAME_ALIASES[cleanedVisionName(existing.name)] && !VISION_NAME_ALIASES[cleanedVisionName(food.name)]) {
+      existing.name = food.name;
+    }
     existing.englishName = existing.englishName || food.englishName;
     existing.unitLabel = existing.unitLabel || food.unitLabel;
     existing.foodType = existing.foodType || food.foodType;
   }
 
-  return [...byKey.values()]
+  const merged = [...byKey.values()];
+  // 양념·소스는 다른 음식이 있을 때만 버린다. 혼합 요리 재료 분해도 여기서 억제한다.
+  const withoutCondiments = merged.length > 1
+    ? merged.filter((food) => !CONDIMENT_NAMES.has(canonicalVisionName(food.name)))
+    : merged;
+  return suppressCompositeComponents(withoutCondiments)
     .map((food) => {
       // 수량은 많은데 전체 중량이 개당 5g도 안 되면 1개 무게를 합계로 잘못 준 경우로 보고
       // 중량을 비워(0) 클라이언트가 표준 분량으로 대체하게 한다. 틀린 숫자를 그대로 쓰지 않는다.

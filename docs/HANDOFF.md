@@ -50,6 +50,13 @@
 ## 작업 로그
 최신 항목이 위. 형식을 그대로 복사해서 쓴다.
 
+### 2026-12-22 · Muse · 음식 인식 재료 중복 계산 억제 (PR만, 병합 전)
+- 한 일: 프롬프트에 한 그릇 혼합 요리(비빔밥·볶음밥·김밥 등) 재료 분리 금지, 안 보이는 반찬 추측 추가 금지, 양념 별도 항목 금지, 같은 음식 다른 이름 중복 금지 추가. 후처리(normalizeVisionFoods)에 별칭 병합(소불고기=불고기, 흰쌀밥=밥 등), 양념·소스 제거(다른 음식 있을 때만), 혼합 요리 재료 분해 억제(밥 든 요리 옆 맨밥은 항상, 그 외 재료는 2개 이상 같이 올 때만) 추가. 시범 10장 원본 재적용: 비빔밥 11→1개, 불고기 중복 합산, 된장찌개 고추장 제거 확인
+- 변경 파일: functions/api/vision-analyze.js, tests/recognition-accuracy.test.mjs, docs/HANDOFF.md
+- 테스트: npm test 98/98 (신규 5개), npm run build 성공
+- 남은 위험: 사진에 없는 반찬(된장찌개 사진의 불고기 등)은 코드로 판별 불가라 프롬프트 억제만 적용 — 실제 효과는 재측정 필요. 재료 1개만 같이 온 경우는 별도 반찬으로 남김. 중량 과대 추정(김밥 600g 등)은 이번 범위 밖
+- 다음에 할 일: PR 검토 후 병합 승인, 병합 후 시범 10장 재촬영 측정으로 재료 중복·없는 반찬 재확인
+
 ### 2026-12-21 · Muse · 브랜드 임포터 5개 실패 수정 (PR만, 병합 전)
 - 한 일: 공통 fetch 재시도(브라우저 헤더+백오프, 403 차단 구분) 추가. 커피빈 재시도, 배스킨라빈스 상세 1건 실패 시 건너뛰고 기존값 유지, 마이프로틴 영어·제공량·나뉜 표 파싱 확장(실행 확인 6→21개, 최소 기준 30→20), 컴포즈·크리스피크림 403 차단 시 경고만 남기고 기존 데이터 유지(점검 스크립트도 blocked로 정상 종료)
 - 변경 파일: scripts/lib/fetchWithRetry.mjs, scripts/lib/myproteinNutrition.mjs, scripts/import-{coffeebean,baskinrobbins,myprotein,compose,krispy-kreme}-*.mjs, scripts/check-brand-menu-changes.mjs, tests/brand-importer-fetch.test.mjs
