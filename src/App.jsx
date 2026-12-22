@@ -216,6 +216,13 @@ export default function App() {
   const [photoQueue, setPhotoQueue] = useState([]);
   const [queueError, setQueueError] = useState('');
   useEffect(() => { void loadSavedReports(); }, []);
+  // 지난번 전송이 실패했으면 앱을 열 때 그 날짜 요약을 다시 보낸다.
+  useEffect(() => {
+    import('./services/cmsSync').then(async ({ getCmsSyncStatus, syncTodaySummaryToCms }) => {
+      const status = getCmsSyncStatus();
+      if (status && !status.synced && status.date) await syncTodaySummaryToCms({ date: status.date });
+    }).catch(() => {});
+  }, []);
   const [captured, setCaptured] = useState(null);
   const [liveScan, setLiveScan] = useState({ status: 'idle', facts: {}, text: '' });
   const [barcodeMatch, setBarcodeMatch] = useState({ status: 'idle', code: '', candidate: null });
@@ -837,6 +844,18 @@ export default function App() {
       : current);
   }
 
+  // CMS 전송 결과를 회원에게 그대로 보여준다 — 실패가 조용히 묻히면
+  // "저장했는데 선생님이 못 본다"가 된다(2026-12-22 실측).
+  async function syncSummaryToCms(date) {
+    try {
+      const { syncTodaySummaryToCms, describeCmsSyncResult } = await import('./services/cmsSync');
+      return describeCmsSyncResult(await syncTodaySummaryToCms(date ? { date } : {}));
+    } catch (error) {
+      console.warn('CMS 요약 동기화 실패', error);
+      return '선생님께 아직 안 갔어요. 잠시 후 다시 저장해 주세요.';
+    }
+  }
+
   async function handleSave(options = {}) {
     if (!report || saveState === '저장 중' || saveState.includes('저장됨')) return;
     if (report.items.some((item) => !item.portionConfirmed || !item.nameConfirmed)) {
@@ -862,13 +881,10 @@ export default function App() {
         setSaveState('저장 공간 부족 · 다시 시도');
         return;
       }
-      setSaveState(result.storage === 'firebase' ? 'Firebase 저장됨' : '기기 저장됨');
-      // 센터 CMS 연결이 되어 있으면 오늘 하루 요약을 백그라운드로 동기화한다.
-      // 실패해도 이 화면 흐름을 막지 않는다(fire-and-forget) — 연결이 안 되어
-      // 있으면 nutritionLink 쪽에서 조용히 건너뛴다.
-      import('./services/cmsSync').then(({ syncTodaySummaryToCms }) => {
-        syncTodaySummaryToCms().catch((error) => console.warn('CMS 요약 동기화 실패', error));
-      });
+      // 식사 날짜(과거 날짜로 저장한 경우 포함)의 하루 요약을 CMS로 보내고,
+      // 전송됐는지/안 됐는지를 저장 문구에 그대로 붙인다.
+      const syncMessage = await syncSummaryToCms(dateKey(options.createdAt || new Date()));
+      setSaveState(`저장됨 · ${syncMessage}`);
       // 익명 인식 데이터(사진·이름·식별자 없음)로 수정 패턴을 모아 정확도를 높인다.
       sendRecognitionEvents(report.items || []).catch(() => {});
       analysisRunRef.current += 1;
@@ -901,15 +917,25 @@ export default function App() {
 
   async function updateSavedReport(mealId, changes) {
     const { readLocalReports, updateNutritionReport } = await import('./services/reportStore');
+    const before = readLocalReports().find((r) => r.mealId === mealId);
     const result = await updateNutritionReport(mealId, changes);
     setSavedReports(readLocalReports());
+    if (result.success) {
+      const after = readLocalReports().find((r) => r.mealId === mealId);
+      await syncSummaryToCms(dateKey(after?.createdAt || before?.createdAt || new Date()));
+      if (before && after && dateKey(before.createdAt) !== dateKey(after.createdAt)) {
+        await syncSummaryToCms(dateKey(before.createdAt));
+      }
+    }
     return result;
   }
 
   async function deleteSavedReport(mealId) {
     const { deleteNutritionReport, readLocalReports } = await import('./services/reportStore');
+    const before = readLocalReports().find((r) => r.mealId === mealId);
     const result = await deleteNutritionReport(mealId);
     setSavedReports(readLocalReports());
+    if (result.success) await syncSummaryToCms(dateKey(before?.createdAt || new Date()));
     return result;
   }
 
@@ -917,6 +943,7 @@ export default function App() {
     const { readLocalReports, restoreNutritionReport } = await import('./services/reportStore');
     const result = await restoreNutritionReport(reportToRestore);
     setSavedReports(readLocalReports());
+    if (result.success) await syncSummaryToCms(dateKey(reportToRestore?.createdAt || new Date()));
     return result;
   }
 
@@ -1215,7 +1242,7 @@ export default function App() {
           initialDay={diaryDay}
           profile={profile}
           reports={savedReports}
-          notice={saveState.includes('저장됨') ? '식사 기록을 저장했어요!' : ''}
+          notice={saveState.includes('저장됨') ? saveState : ''}
           onRefresh={loadSavedReports}
           onUpdate={updateSavedReport}
           onDelete={deleteSavedReport}
@@ -2925,7 +2952,7 @@ function DiarySheet({ profile, reports, onRefresh, onUpdate, onDelete, onRestore
       </div> : null}
       {editingMealId === entry.mealId ? <DiaryEditForm report={entry} onCancel={() => setEditingMealId('')} onSave={async (changes) => { const result = await onUpdate(entry.mealId, changes); if (result.success) { setEditingMealId(''); setActionMessage('수정한 내용을 저장했어요.'); } return result; }} /> : <div className="diary-card-actions"><button type="button" onClick={() => setEditingMealId(entry.mealId)}>이름·양 고치기</button><button type="button" disabled={busy} onClick={() => handleDelete(entry)}>지우기</button></div>}
     </article>) : <div className="meal-card meal-empty"><span aria-hidden="true">🍽️</span><h2>{period === 'today' ? '오늘의 첫 식사를 남겨볼까요?' : '이 기간에는 기록이 없어요'}</h2><p>사진을 찍고 음식과 양을 확인하면 끝!</p><button type="button" className="meal-primary" onClick={onClose}>사진 찍으러 가기</button></div>}
-    {period === 'today' ? <DailyJournal key={selectedDay} day={selectedDay} entry={journal[selectedDay]} onSaved={setJournal} /> : null}
+    {period === 'today' ? <DailyJournal key={selectedDay} day={selectedDay} entry={journal[selectedDay]} onSaved={async (next) => { setJournal(next); try { const { syncTodaySummaryToCms, describeCmsSyncResult } = await import('./services/cmsSync'); setActionMessage(describeCmsSyncResult(await syncTodaySummaryToCms({ date: selectedDay }))); } catch { setActionMessage('선생님께 아직 안 갔어요. 잠시 후 다시 저장해 주세요.'); } }} /> : null}
     </>}
     <p className="meal-hint diary-storage-note">사진과 하루 일기는 이 기기에 보관해요. 브라우저 데이터를 지우면 기기 기록이 사라질 수 있어요.</p>
     </>}
