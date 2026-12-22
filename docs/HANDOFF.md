@@ -50,6 +50,13 @@
 ## 작업 로그
 최신 항목이 위. 형식을 그대로 복사해서 쓴다.
 
+### 2026-12-22 · Muse · CMS 전송 실패 표시·재전송 (PR만, 병합 전)
+- 한 일: 회원이 찍고 저장했는데 선생님 CMS에서 확인 안 된다는 실측 보고 대응. 기존에는 식사 저장 시 하루 요약을 fire-and-forget으로 보내고 결과를 버려서, 연결 안 됨/오프라인/자격 문제로 실패해도 회원 화면에는 "저장됨"만 떴다. 전송 결과를 localStorage 상태로 남기고 저장 문구에 "선생님께 전송됐어요/아직 안 갔어요+이유"를 붙임. 수정·삭제·되돌리기·하루 일기(물/완료) 저장 때도 해당 날짜 재전송, 앱을 다시 열면 실패했던 날짜 재전송. 하루 합계 날짜 묶음을 UTC 문자열 비교에서 로컬 날짜 비교로 고쳐 한국 시간 새벽 기록이 전날로 밀리지 않게 함. 과거 날짜로 저장한 식사는 그 날짜 요약을 보냄
+- 변경 파일: src/services/cmsSync.js, src/App.jsx, tests/cms-sync.test.mjs, docs/HANDOFF.md
+- 테스트: npm test 103/103 (신규 5개), npm run build 성공
+- 남은 위험: 이미 실패한 기록은 회원이 앱을 다시 열어야 재전송됨. 연결 자체가 다른 회원/선생님 본인 기록으로 돼 있으면 여전히 그쪽으로 감 — 연결 대상 표시는 다음 과제
+- 다음에 할 일: PR 검토 후 병합 승인, 실기기 왕복(연결→기록→CMS 탭) 확인
+
 ### 2026-12-21 · Muse · 브랜드 임포터 5개 실패 수정 (PR만, 병합 전)
 - 한 일: 공통 fetch 재시도(브라우저 헤더+백오프, 403 차단 구분) 추가. 커피빈 재시도, 배스킨라빈스 상세 1건 실패 시 건너뛰고 기존값 유지, 마이프로틴 영어·제공량·나뉜 표 파싱 확장(실행 확인 6→21개, 최소 기준 30→20), 컴포즈·크리스피크림 403 차단 시 경고만 남기고 기존 데이터 유지(점검 스크립트도 blocked로 정상 종료)
 - 변경 파일: scripts/lib/fetchWithRetry.mjs, scripts/lib/myproteinNutrition.mjs, scripts/import-{coffeebean,baskinrobbins,myprotein,compose,krispy-kreme}-*.mjs, scripts/check-brand-menu-changes.mjs, tests/brand-importer-fetch.test.mjs

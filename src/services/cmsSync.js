@@ -28,12 +28,37 @@ import { readJournal, dateKey } from './diaryInsights';
 import { ensureEligible } from './sessionGuard';
 import { buildAnalysisQuality } from './foodMatching';
 
+const SYNC_STATUS_KEY = 'nutritionCmsSyncStatus.v1';
+
+function saveSyncStatus(status) {
+  try { globalThis.localStorage?.setItem(SYNC_STATUS_KEY, JSON.stringify({ ...status, at: new Date().toISOString() })); } catch {}
+  return status;
+}
+
+/** 마지막 CMS 전송 결과. 회원 화면에서 "선생님께 갔는지"를 보여주는 근거. */
+export function getCmsSyncStatus() {
+  try {
+    const parsed = JSON.parse(globalThis.localStorage?.getItem(SYNC_STATUS_KEY) || 'null');
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch { return null; }
+}
+
+/** 전송 결과를 회원에게 보여줄 한 줄 문구로 바꾼다. */
+export function describeCmsSyncResult(result) {
+  if (result?.synced) return '선생님께 전송됐어요.';
+  if (result?.reason === 'NOT_CONNECTED') return '센터와 연결되지 않아 선생님께 아직 안 갔어요. 선생님께 연결코드를 받아 연결해 주세요.';
+  if (result?.reason === 'OFFLINE') return '인터넷 연결 때문에 선생님께 아직 안 갔어요. 연결되면 다시 저장하거나 앱을 다시 열어 주세요.';
+  if (result?.message) return `선생님께 아직 안 갔어요. ${result.message}`;
+  return '선생님께 아직 안 갔어요. 잠시 후 다시 저장해 주세요.';
+}
+
 function todayYMD() {
   return dateKey(new Date());
 }
 
-function sumTodayTotals(reports, journal, dateYMD) {
-  const todays = reports.filter((r) => String(r.createdAt || '').startsWith(dateYMD));
+export function sumDayTotals(reports, journal, dateYMD) {
+  // createdAt은 UTC ISO라 문자열 앞부분으로 비교하면 한국 시간 새벽 기록이 전날로 밀린다. 로컬 날짜로 비교한다.
+  const todays = reports.filter((r) => dateKey(r.createdAt) === dateYMD);
   const entry = journal[dateYMD] || {};
   const totals = { calories: 0, carbG: 0, proteinG: 0, fatG: 0, sugarG: 0, sodiumMg: 0, waterMl: 0 };
   let missingNutrition = false;
@@ -74,17 +99,17 @@ function sumTodayTotals(reports, journal, dateYMD) {
  * 있어야만 실제로 CMS에 반영된다).
  */
 export async function syncTodaySummaryToCms(options = {}) {
+  const dateYMD = options.date || todayYMD();
   const connection = getConnection();
-  if (!connection) return { synced: false, reason: 'NOT_CONNECTED' };
+  if (!connection) return saveSyncStatus({ synced: false, reason: 'NOT_CONNECTED', date: dateYMD });
 
   try {
     await ensureEligible();
   } catch (e) {
-    return { synced: false, reason: e.code || 'INELIGIBLE', message: e.message };
+    return saveSyncStatus({ synced: false, reason: e.code || 'INELIGIBLE', message: e.message, date: dateYMD });
   }
 
-  const dateYMD = options.date || todayYMD();
-  const summary = sumTodayTotals(readLocalReports(), readJournal(), dateYMD);
+  const summary = sumDayTotals(readLocalReports(), readJournal(), dateYMD);
 
   try {
     const response = await fetch(`${CMS_API_BASE}/api/nutrition-summary`, {
@@ -99,10 +124,10 @@ export async function syncTodaySummaryToCms(options = {}) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) {
-      return { synced: false, reason: data.code || 'SERVICE_UNAVAILABLE', message: data.message };
+      return saveSyncStatus({ synced: false, reason: data.code || 'SERVICE_UNAVAILABLE', message: data.message, date: dateYMD });
     }
-    return { synced: true };
+    return saveSyncStatus({ synced: true, date: dateYMD });
   } catch {
-    return { synced: false, reason: 'OFFLINE' };
+    return saveSyncStatus({ synced: false, reason: 'OFFLINE', date: dateYMD });
   }
 }
