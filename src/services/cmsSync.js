@@ -1,9 +1,10 @@
 // src/services/cmsSync.js
 // ════════════════════════════════════════════════════════════════════════
-//  회원의 "하루 요약"만 CMS(momgagym-cms2)로 보낸다. 원본 사진·상세
-//  건강정보는 절대 포함하지 않는다(요청 스펙 섹션 6 — CMS 쪽
-//  functions/api/nutrition-summary.js가 어차피 그 외 필드는 다 버리지만,
-//  애초에 보내지도 않는다).
+//  회원의 하루 요약과 끼니 상세를 CMS(momgagym-cms2)로 보낸다.
+//  음식 사진은 회원이 사진 공유에 동의한 경우에만 축소본을 함께 보낸다
+//  (photoConsent.js). 동의하지 않으면 사진 없이 숫자만 간다. CMS 쪽
+//  functions/api/nutrition-summary.js도 동의 상태가 granted가 아니면
+//  사진을 버리므로 이중 안전장치다.
 //
 //  waterMl/dayCompleted는 실제 "하루 일기"(diaryInsights.js의
 //  readJournal(), DiaryCalendar.jsx의 일기 입력 UI)에 저장된 값을 그대로
@@ -27,6 +28,8 @@ import { readLocalReports } from './reportStore';
 import { readJournal, dateKey } from './diaryInsights';
 import { ensureEligible } from './sessionGuard';
 import { buildAnalysisQuality } from './foodMatching';
+import { checkMealSanity } from './measurementConfidence';
+import { getPhotoConsent } from './photoConsent';
 
 const SYNC_STATUS_KEY = 'nutritionCmsSyncStatus.v1';
 
@@ -56,6 +59,62 @@ function todayYMD() {
   return dateKey(new Date());
 }
 
+
+const MAX_PHOTO_DATA_URL_LENGTH = 400000;
+
+/**
+ * 선생님 검토함용 끼니 상세. needsReview인 끼니가 검토함에 모인다.
+ * 사진은 동의(granted)한 경우에만, 축소본(imageUrl)이 상한 안에 들 때만 넣는다.
+ */
+export function buildMealsForCms(reports, consentStatus) {
+  return (reports || []).slice(0, 10).map((report) => {
+    const items = (Array.isArray(report.items) ? report.items : []).slice(0, 20).map((item) => {
+      const n = item.nutrients || item;
+      return {
+        name: String(item.foodName || item.name || '').slice(0, 60),
+        grams: Number(item.consumedAmount ?? item.grams ?? 0) || 0,
+        calories: Number(n.calories || 0) || 0,
+        carbG: Number(n.carbohydrates ?? n.carb ?? 0) || 0,
+        proteinG: Number(n.protein || 0) || 0,
+        fatG: Number(n.fat || 0) || 0,
+        sourceLabel: String(item.sourceLabel || '').slice(0, 40),
+        confidence: Number(item.confidenceScore || 0) || 0,
+        isPendingInfo: Boolean(item.isPendingInfo),
+      };
+    });
+    const sanityFlags = checkMealSanity({
+      items: items.map((i) => ({ name: i.name, grams: i.grams, calories: i.calories, carb: i.carbG, protein: i.proteinG, fat: i.fatG })),
+      totals: report.totals,
+    });
+    const reviewReasons = [];
+    if (items.some((i) => i.confidence > 0 && i.confidence < 0.6)) reviewReasons.push('LOW_CONFIDENCE');
+    if (items.some((i) => i.isPendingInfo)) reviewReasons.push('PENDING_INFO');
+    sanityFlags.forEach((f) => reviewReasons.push(f.code));
+    const photo = consentStatus === 'granted'
+      && typeof report.imageUrl === 'string'
+      && report.imageUrl.startsWith('data:image/jpeg;base64,')
+      && report.imageUrl.length <= MAX_PHOTO_DATA_URL_LENGTH
+      ? report.imageUrl : '';
+    const totals = report.totals || {};
+    return {
+      mealId: String(report.mealId || '').slice(0, 80),
+      mealType: String(report.mealType || '').slice(0, 20),
+      createdAt: String(report.createdAt || ''),
+      summary: String(report.summary || items.map((i) => i.name).join(', ')).slice(0, 200),
+      items,
+      totals: {
+        calories: Number(totals.calories || 0) || 0,
+        carbG: Number(totals.carb ?? totals.carbohydrates ?? 0) || 0,
+        proteinG: Number(totals.protein || 0) || 0,
+        fatG: Number(totals.fat || 0) || 0,
+      },
+      needsReview: reviewReasons.length > 0,
+      reviewReasons: [...new Set(reviewReasons)],
+      photo,
+    };
+  });
+}
+
 export function sumDayTotals(reports, journal, dateYMD) {
   // createdAt은 UTC ISO라 문자열 앞부분으로 비교하면 한국 시간 새벽 기록이 전날로 밀린다. 로컬 날짜로 비교한다.
   const todays = reports.filter((r) => dateKey(r.createdAt) === dateYMD);
@@ -80,8 +139,11 @@ export function sumDayTotals(reports, journal, dateYMD) {
   // CMS 계약에 추가되면 그때 보완한다.
   totals.waterMl = entry.waterRecorded ? Number(entry.waterMl || 0) : 0;
 
+  const consent = getPhotoConsent();
   return {
     ...buildAnalysisQuality(todays),
+    photoConsent: consent?.status || 'undecided',
+    meals: buildMealsForCms(todays, consent?.status),
     date: dateYMD,
     recordedMealCount: todays.length,
     // "하루 기록 완료"는 회원이 일기에서 직접 체크하는 값(entry.complete)을
