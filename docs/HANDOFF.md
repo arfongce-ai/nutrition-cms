@@ -50,6 +50,13 @@
 ## 작업 로그
 최신 항목이 위. 형식을 그대로 복사해서 쓴다.
 
+### 2026-12-24 · Muse · 신뢰도 장치 보강 (PR만, 병합 전)
+- 한 일: 외부 앱(Cronometer 출처 표기, Cal AI 저신뢰 확인) 대비 빈틈 보강. 코드 이상값 검사(checkMealSanity: 항목 1200g 초과, 한 끼 2500kcal 초과, 탄단지-열량 35% 이상 불일치(술 제외), 같은 음식 중복) — 값을 몰래 고치지 않고 확인 요청만 표시. analysisQuality에 sanityFlagCount/needsReview(저신뢰·영양정보 없음·이상값 사유 기준) 추가해 CMS 전송. 음식 카드에 출처 배지 상시 표시+저신뢰(<0.6, 미확인) 항목 "없으면 빼주세요" 경고. AI 항목 삭제도 학습 기록(removal)에 남기고 요약에 삭제율 추가
+- 변경 파일: src/services/measurementConfidence.js, foodMatching.js, recognitionLearningStore.js, src/components/MealPresentation.jsx, src/App.jsx, src/styles/index.css, tests/trust-checks.test.mjs, docs/HANDOFF.md
+- 테스트: npm test 106/106 (신규 3개), npm run build 성공
+- 남은 위험: 이상값 기준(1200g/2500kcal/35%)은 임시값이라 실제 기록 분포로 조정 필요. 저신뢰 항목 기본 제외는 하지 않음(사용자 확인 후 삭제). 정확도 수치는 한식 100끼 측정 전 홍보 금지 유지
+- 다음에 할 일: PR 검토 후 병합 승인, 실기기에서 출처 배지·저신뢰 경고 확인
+
 ### 2026-12-22 · Muse · 음식 인식 재료 중복 계산 억제 (PR #26 병합)
 - 한 일: 프롬프트에 한 그릇 혼합 요리(비빔밥·볶음밥·김밥 등) 재료 분리 금지, 안 보이는 반찬 추측 추가 금지, 양념 별도 항목 금지, 같은 음식 다른 이름 중복 금지 추가. 후처리(normalizeVisionFoods)에 별칭 병합(소불고기=불고기, 흰쌀밥=밥 등), 양념·소스 제거(다른 음식 있을 때만), 혼합 요리 재료 분해 억제(밥 든 요리 옆 맨밥은 항상, 그 외 재료는 2개 이상 같이 올 때만) 추가. 시범 10장 원본 재적용: 비빔밥 11→1개, 불고기 중복 합산, 된장찌개 고추장 제거 확인
 - 변경 파일: functions/api/vision-analyze.js, tests/recognition-accuracy.test.mjs, docs/HANDOFF.md

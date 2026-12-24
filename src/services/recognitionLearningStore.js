@@ -36,6 +36,22 @@ export function recordRecognitionCorrection(food, nextName) {
   }]);
 }
 
+// AI가 넣은 항목을 사용자가 지운 것도 학습 신호다(없는 반찬 추가 패턴).
+// 자동 제외에는 쓰지 않고, 요약에서 삭제 비율로만 본다.
+export function recordRecognitionRemoval(food) {
+  const recognizedName = String(food?.recognizedName || food?.name || '').trim();
+  if (!recognizedName || !(Number(food?.confidenceScore) > 0)) return;
+  appendLearningEvents([{
+    type: 'removal',
+    createdAt: new Date().toISOString(),
+    foodId: food.id || '',
+    recognizedName,
+    confidenceScore: Number(food.confidenceScore || 0),
+    recognitionSource: food.recognitionSource || '',
+    originalGrams: Number(food.grams || 0),
+  }]);
+}
+
 // 2026-11-28: 위 recordRecognitionCorrection()이 "AI가 뭐라고 했는데 사람이 뭐로 고쳤는지"를
 // 계속 기록만 하고, 지금까지 이 기록을 다시 읽어서 쓰는 코드가 없었음(쌓이기만 하고 방치).
 // 이 함수로 "같은 이름을 AI가 반복해서 잘못 인식하고, 사람이 매번 같은 이름으로 고치는 패턴"을
@@ -83,6 +99,7 @@ export function readRecognitionLearningSummary() {
   const events = readLearningEvents();
   const observations = events.filter((event) => event.type === 'observation');
   const corrections = events.filter((event) => event.type === 'correction');
+  const removals = events.filter((event) => event.type === 'removal');
   const tally = new Map();
   for (const event of corrections) {
     const key = `${event.recognizedName} → ${event.correctedName}`;
@@ -95,7 +112,9 @@ export function readRecognitionLearningSummary() {
     events: events.length,
     observations: observations.length,
     corrections: corrections.length,
+    removals: removals.length,
     correctionRate: observations.length ? Math.round((corrections.length / observations.length) * 100) : 0,
+    removalRate: observations.length ? Math.round((removals.length / observations.length) * 100) : 0,
     topCorrections,
   };
 }

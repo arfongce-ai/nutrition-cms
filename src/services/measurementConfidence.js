@@ -28,6 +28,43 @@ export function getFoodEvidence(item = {}) {
   };
 }
 
+// Deterministic sanity checks on AI/manual output. A flag never silently
+// rewrites a value; it only asks the user (or trainer) to confirm it.
+const ALCOHOL_NAME = /맥주|소주|막걸리|와인|위스키|하이볼|칵테일|샴페인|보드카|청하|사케/;
+
+export function checkMealSanity(report) {
+  const items = report?.items || [];
+  const flags = [];
+  const seen = new Map();
+  for (const item of items) {
+    const name = String(item.name || item.foodName || '').trim();
+    const key = name.toLowerCase().replace(/[\s()·_-]/g, '');
+    if (key) seen.set(key, (seen.get(key) || 0) + 1);
+    const grams = Number(item.grams || 0);
+    if (!item.perServing && grams > 1200) {
+      flags.push({ code: 'oversized-item', name, message: `${name || '음식'} 양이 ${Math.round(grams)}g으로 한 번에 먹기엔 많아 보여요. 양을 확인해 주세요.` });
+    }
+    const calories = Number(item.calories || 0);
+    const carb = Number(item.carb ?? item.carbohydrates ?? NaN);
+    const protein = Number(item.protein ?? NaN);
+    const fat = Number(item.fat ?? NaN);
+    if (calories >= 100 && [carb, protein, fat].every(Number.isFinite) && !ALCOHOL_NAME.test(name)) {
+      const macroCalories = carb * 4 + protein * 4 + fat * 9;
+      if (macroCalories > 0 && Math.abs(macroCalories - calories) / calories > 0.35) {
+        flags.push({ code: 'macro-mismatch', name, message: `${name || '음식'} 열량과 탄단지 계산이 크게 달라요. 영양정보를 확인해 주세요.` });
+      }
+    }
+  }
+  for (const [key, count] of seen) {
+    if (count > 1) flags.push({ code: 'duplicate-item', name: key, message: '같은 음식이 두 번 들어가 있어요. 중복인지 확인해 주세요.' });
+  }
+  const totalCalories = Number(report?.totals?.calories || 0);
+  if (totalCalories > 2500) {
+    flags.push({ code: 'oversized-meal', name: '', message: `한 끼 합계가 ${Math.round(totalCalories)}kcal로 많아 보여요. 음식과 양을 확인해 주세요.` });
+  }
+  return flags;
+}
+
 // A database match and two agreeing model predictions do not validate a meal's weight.
 export function assessMeasurementConfidence(report) {
   const items = report?.items || [];
@@ -41,6 +78,9 @@ export function assessMeasurementConfidence(report) {
   if (names) reasons.push(`${names}개 음식의 이름을 확인해 주세요.`);
   if (portions) reasons.push(`${portions}개 음식의 먹은 양을 골라주세요.`);
   if (estimates) reasons.push(`${estimates}개 음식의 무게는 추정 또는 직접 입력한 값이에요.`);
+  const sanityFlags = checkMealSanity(report);
+  for (const flag of sanityFlags) reasons.push(flag.message);
   reasons.push('영양정보 출처와 사진 속 음식·양의 정확도는 별도로 확인해요.');
-  return { level: tiers.pending || names || portions ? 'low' : 'medium', label: tiers.pending || names || portions ? '확인할 내용이 있어요' : '입력 내용 확인 완료', reasons, tiers };
+  const needsReview = Boolean(tiers.pending || names || portions || sanityFlags.length);
+  return { level: needsReview ? 'low' : 'medium', label: needsReview ? '확인할 내용이 있어요' : '입력 내용 확인 완료', reasons, tiers, sanityFlags };
 }
