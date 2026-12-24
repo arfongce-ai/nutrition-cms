@@ -10,7 +10,7 @@ import {
 } from './services/nutritionEngine';
 import { OFFICIAL_BRAND_FOODS, findOfficialBrandFood, findOfficialNutritionSources } from './services/officialNutritionSources';
 import { findOfficialProductFood, findOfficialProductSources, searchOfficialProductFoods } from './services/officialProductDatabase';
-import { recordRecognitionCorrection, recordRecognitionObservation, getLearnedCorrection } from './services/recognitionLearningStore';
+import { recordRecognitionCorrection, recordRecognitionObservation, recordRecognitionRemoval, getLearnedCorrection } from './services/recognitionLearningStore';
 import { assessMeasurementConfidence, TRUST_TIER_LABEL } from './services/measurementConfidence';
 import { detectBarcodeFromCanvas } from './services/barcodeScanner';
 import FeedbackSheet from './FeedbackSheet.jsx';
@@ -999,6 +999,8 @@ export default function App() {
 
   function removeFood(id) {
     setSaveState('');
+    const removed = captured?.foods?.find((food) => food.id === id);
+    if (removed) recordRecognitionRemoval(removed);
     setCaptured((current) => {
       if (!current) return current;
       const nextFoods = current.foods.filter((food) => food.id !== id);

@@ -3,6 +3,7 @@
 //  - 정확 일치 > 접두 > 부분 포함 순으로 정렬하고, 같은 등급이면 짧은 이름(단일 식품) 우선
 //  - 껍질·뼈·포장·식기 등 비가식 항목은 후보에서 제외
 //  - CMS 요약 전송용 analysisQuality/corrections 계산
+import { checkMealSanity } from './measurementConfidence.js';
 
 const NON_EDIBLE_TERMS = [
   '껍질', '껍데기', '뼈', '꼭지', '씨앗', '포장지', '포장', '비닐', '봉지',
@@ -100,11 +101,19 @@ export function buildAnalysisQuality(reports) {
       corrections.push({ from, to });
     }
   });
+  const sanityFlags = (reports || []).flatMap((report) => checkMealSanity(report));
+  const lowConfidenceItemCount = confidences.filter((value) => value < 0.6).length;
+  const pendingItemCount = items.filter((item) => item.isPendingInfo).length;
   return {
     analysisQuality: {
       photoMealCount: (reports || []).length,
       itemCount: items.length,
-      lowConfidenceItemCount: confidences.filter((value) => value < 0.6).length,
+      lowConfidenceItemCount,
+      pendingItemCount,
+      sanityFlagCount: sanityFlags.length,
+      sanityFlagCodes: [...new Set(sanityFlags.map((flag) => flag.code))],
+      // 트레이너가 먼저 봐야 하는 기록 표시. 점수 하나가 아니라 사유 기준으로 정한다.
+      needsReview: lowConfidenceItemCount > 0 || pendingItemCount > 0 || sanityFlags.length > 0,
       correctedItemCount: corrections.length,
       averageConfidence: confidences.length
         ? Math.round((confidences.reduce((sum, value) => sum + value, 0) / confidences.length) * 100) / 100

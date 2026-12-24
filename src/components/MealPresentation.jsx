@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getEatingOrder, getMacroBreakdown, layoutFoodLabels, normalizeFoodPosition } from '../services/mealPresentation';
 import { getPortionChoices, selectPortion } from '../services/foodPortions';
-import { getFoodEvidence } from '../services/measurementConfidence';
+import { classifyItemTrust, getFoodEvidence, TRUST_TIER_LABEL } from '../services/measurementConfidence';
 
 export const foodColors = ['#156b5b', '#9b4d19', '#6046a3', '#a42f57', '#22658c', '#686217', '#3c6282', '#725041'];
 const number = (value) => (Math.round((Number(value) || 0) * 10) / 10).toLocaleString('ko-KR');
@@ -107,6 +107,8 @@ export function FoodNutritionCard({ item, index, food, onUpdate, onRemove, child
   const [editing, setEditing] = useState(false);
   return <article className="meal-card food-result-card" id={`food-result-${food?.id || index}`} tabIndex={-1}>
     <div className="meal-card-heading"><span className="food-number" style={{ background: foodColors[index % foodColors.length] }}>{index + 1}</span><div><h3>{item.name}</h3><p>{item.quantity ? `${number(item.quantity)}${item.unitLabel || '개'} · ` : ''}{number(item.grams)}{item.servingUnit || 'g'}</p></div><strong>{item.isPendingInfo ? '확인 필요' : <>약 {number(item.calories)}<small> kcal</small></>}</strong></div>
+    <p className="meal-hint"><span className="meal-source-badge">{TRUST_TIER_LABEL[classifyItemTrust(item)]}</span>{item.sourceLabel ? ` ${item.sourceLabel}` : ''}</p>
+    {Number(item.confidenceScore) > 0 && Number(item.confidenceScore) < 0.6 && !item.nameConfirmed ? <p className="meal-hint" role="alert">사진에서 확실하지 않은 음식이에요. 실제로 없으면 아래에서 빼주세요.</p> : null}
     {item.isPendingInfo ? <p className="meal-hint">영양정보를 아직 찾지 못했어요. 아래에서 음식 이름을 확인해 주세요.</p> : <MacroBar totals={item} compact />}
     {food && onUpdate ? <>
       <PortionPicker key={`${food.name}:${food.servingUnit || 'g'}`} food={food} onChange={(next) => onUpdate(food.id, next)} />
