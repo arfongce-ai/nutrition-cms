@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fetchTextWithRetry } from './lib/fetchWithRetry.mjs';
+import { fetchTextWithRetry, isBlockedError, reportBlockedAndSkip } from './lib/fetchWithRetry.mjs';
 
 const rootDir = process.cwd();
 const productPath = path.join(rootDir, 'data', 'official-products.json');
@@ -54,8 +54,11 @@ const NUTRIENT_FIELD_MAP = [
 const allImported = [];
 const sourceSummaries = [];
 const skippedDetailUrls = [];
+let blockedDetailCount = 0;
+let lastBlockedError = null;
 let hadRangeValue = false;
 
+try {
 for (const cat of LIST_CATEGORIES) {
   const listUrl = baseUrl + cat.listPath;
   const listHtml = await fetchText(listUrl);
@@ -68,6 +71,10 @@ for (const cat of LIST_CATEGORIES) {
     try {
       detailHtml = await fetchText(detailUrl);
     } catch (error) {
+      if (isBlockedError(error)) {
+        blockedDetailCount += 1;
+        lastBlockedError = error;
+      }
       // 상세 1건 실패로 전체를 중단하지 않는다. 해당 상품은 기존 데이터를 유지한다.
       console.error(`[경고] 배스킨라빈스 상세 건너뜀(${detailUrl}): ${error.message}`);
       skippedDetailUrls.push(detailUrl);
@@ -112,8 +119,26 @@ for (const cat of LIST_CATEGORIES) {
   }
   sourceSummaries.push({ label: cat.label, listed: seqNamePairs.length, count });
 }
+} catch (error) {
+  // 배스킨라빈스 공식 사이트는 GitHub 실행 서버(미국 IP) 접속을 차단하는 것으로 보인다
+  // (2026-12-22·23 Daily Brand Menu Check에서 첫 목록 요청이 약 1초 만에 실패,
+  // 국내/일반 접속에서는 목록·상세 모두 정상 200 — 컴포즈·크리스피크림과 같은 양상).
+  // 차단이면 실패로 끝내지 않고 경고만 남기고 기존 데이터를 유지한다.
+  // 국내 실행 환경이 생기면 이 처리는 자동으로 필요 없어진다.
+  if (isBlockedError(error)) {
+    reportBlockedAndSkip(brand, error);
+    process.exit(0);
+  }
+  throw error;
+}
 
 const totalParsed = allImported.length;
+if (totalParsed < 100 && blockedDetailCount > 0) {
+  // 목록은 열렸지만 상세 페이지가 차단돼 기준 개수에 못 미친 경우도
+  // 파싱 깨짐이 아니라 차단으로 보고 기존 데이터를 유지한다.
+  reportBlockedAndSkip(brand, lastBlockedError);
+  process.exit(0);
+}
 if (totalParsed < 100) {
   // 사이트 구조가 바뀌어 파싱이 깨졌을 가능성이 높아 기존 데이터를 지키기 위해 중단합니다.
   throw new Error(
