@@ -50,6 +50,13 @@
 ## 작업 로그
 최신 항목이 위. 형식을 그대로 복사해서 쓴다.
 
+### 2026-12-25 · Muse · 사진 동의 + 선생님 검토함 연동 (PR만, 병합 전)
+- 한 일: 회원 사진 공유 동의 화면(첫 접속 1회, 기존 회원 포함, 거부해도 기록 가능)과 동의 상태 저장(photoConsent.js). CMS 전송에 photoConsent와 끼니 상세(meals: 음식·양·수치·출처·신뢰도, 끼니별 needsReview+사유) 추가. 사진 축소본은 동의(granted)한 경우에만, 400KB 상한 안에서 전송
+- 변경 파일: src/services/photoConsent.js, src/services/cmsSync.js, src/App.jsx, tests/photo-consent-review.test.mjs, docs/HANDOFF.md
+- 테스트: npm test 110/110 (신규 4개), npm run build 성공
+- 남은 위험: 동의 변경 UI는 아직 없음(한 번 정하면 기기 저장값 유지). 사진은 축소본이라 세밀한 양 판정은 제한적
+- 다음에 할 일: CMS 검토함 PR과 함께 병합 승인, 실기기 동의 화면·전송 확인
+
 ### 2026-12-24 · Muse · 신뢰도 장치 보강 (PR만, 병합 전)
 - 한 일: 외부 앱(Cronometer 출처 표기, Cal AI 저신뢰 확인) 대비 빈틈 보강. 코드 이상값 검사(checkMealSanity: 항목 1200g 초과, 한 끼 2500kcal 초과, 탄단지-열량 35% 이상 불일치(술 제외), 같은 음식 중복) — 값을 몰래 고치지 않고 확인 요청만 표시. analysisQuality에 sanityFlagCount/needsReview(저신뢰·영양정보 없음·이상값 사유 기준) 추가해 CMS 전송. 음식 카드에 출처 배지 상시 표시+저신뢰(<0.6, 미확인) 항목 "없으면 빼주세요" 경고. AI 항목 삭제도 학습 기록(removal)에 남기고 요약에 삭제율 추가
 - 변경 파일: src/services/measurementConfidence.js, foodMatching.js, recognitionLearningStore.js, src/components/MealPresentation.jsx, src/App.jsx, src/styles/index.css, tests/trust-checks.test.mjs, docs/HANDOFF.md

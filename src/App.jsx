@@ -26,6 +26,7 @@ import { localDateTime, mealTypeAt } from './services/diaryInsights';
 import { isNonEdibleFoodName, rankFoodCandidates } from './services/foodMatching';
 import { CUSTOM_FOOD_UNITS, deleteCustomFood, listCustomFoods, saveCustomFood, searchCustomFoods, toCustomFoodCandidate } from './services/customFoodStore';
 import { sendRecognitionEvents } from './services/recognitionEventSync';
+import { getPhotoConsent, setPhotoConsent } from './services/photoConsent';
 
 const PROFILE_KEY = 'nutritionCameraProfile.v2';
 const CAMERA_PERMISSION_KEY = 'nutritionCameraPermission.v1';
@@ -210,6 +211,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [diaryOpen, setDiaryOpen] = useState(() => window.location.hash === '#diary');
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  // 사진 공유 동의: 아직 안 물었으면 첫 화면에서 한 번 묻는다(기존 회원 포함).
+  const [photoConsent, setPhotoConsentState] = useState(() => getPhotoConsent());
   const [diaryDay, setDiaryDay] = useState(dateKey());
   const [savedReports, setSavedReports] = useState([]);
   const [batchFiles, setBatchFiles] = useState(null);
@@ -1257,6 +1260,19 @@ export default function App() {
       {feedbackOpen ? <FeedbackSheet onClose={() => setFeedbackOpen(false)} /> : null}
       {batchFiles ? <PhotoBatch files={batchFiles} onClose={() => { setBatchFiles(null); setPhotoQueue([]); }} onStart={startPhotoBatch} /> : null}
       {queueError ? <aside className="meal-screen photo-batch" role="dialog" aria-modal="true" aria-label="사진 업로드 오류"><div className="meal-page"><section className="meal-card"><h2>다음 사진을 확인해 주세요</h2><p role="alert">{queueError}</p><button className="meal-primary" type="button" onClick={async () => { try { await startQueuedPhoto(photoQueue[0]); } catch { setQueueError('사진을 열지 못했어요. 다른 형식의 사진을 선택해 주세요.'); } }}>다시 시도</button><button className="meal-secondary" type="button" onClick={async () => { const next = photoQueue.slice(1); setPhotoQueue(next); if (next.length) { try { await startQueuedPhoto(next[0]); } catch { setQueueError('다음 사진도 열지 못했어요.'); } } else { setQueueError(''); setDiaryOpen(true); } }}>이 사진 건너뛰기</button><button className="meal-back" type="button" onClick={() => { setPhotoQueue([]); setQueueError(''); setDiaryOpen(true); }}>남은 사진 취소 · 저장한 기록 보기</button></section></div></aside> : null}
+      {photoConsent === null ? (
+        <aside className="meal-screen photo-batch" role="dialog" aria-modal="true" aria-label="식단 사진 공유 동의">
+          <div className="meal-page">
+            <section className="meal-card">
+              <h2>선생님이 식단 사진을 볼 수 있어요</h2>
+              <p>동의하시면 담당 선생님이 음식 사진을 보고 더 정확한 피드백을 드릴 수 있어요. 사진은 담당 선생님만 볼 수 있고, 밖으로 공유하지 않아요.</p>
+              <p>동의하지 않아도 기록은 그대로 할 수 있어요. 그때는 숫자만 선생님께 가요.</p>
+              <button className="meal-primary" type="button" onClick={() => setPhotoConsentState(setPhotoConsent('granted'))}>동의하고 사진 공유하기</button>
+              <button className="meal-secondary" type="button" onClick={() => setPhotoConsentState(setPhotoConsent('declined'))}>사진은 공유하지 않을게요</button>
+            </section>
+          </div>
+        </aside>
+      ) : null}
     </main>
   );
 }
