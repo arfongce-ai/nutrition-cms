@@ -30,6 +30,8 @@ async function screenshot(name) { await page.screenshot({ path: '.qa/' + name + 
 async function noOverflow() { assert.equal(await page.locator('.meal-screen').last().evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true, 'screen must fit viewport'); }
 try {
   await page.goto('http://127.0.0.1:5173');
+  // 처음 열면 사진 공유 동의를 한 번 묻는다.
+  await page.getByRole('button', { name: '사진은 공유하지 않을게요', exact: true }).click();
   await page.getByLabel('음식 사진 고르기').setInputFiles({ name: 'meal.png', mimeType: 'image/png', buffer: image });
   await page.getByRole('heading', { name: '음식과 양이 맞나요?' }).waitFor();
   assert.equal(await page.locator('.food-photo-tag.is-placed').count(), 3);
@@ -123,6 +125,19 @@ try {
   assert.equal(await page.getByText(/하루 참고 목표/).count(), 0);
   await screenshot('child-diary-mobile');
   await page.getByRole('button', { name: '← 사진 찍기', exact: true }).click();
+  // 분석 실패는 "음식 없음"과 구분되어 보이고, 같은 사진으로 다시 분석할 수 있어야 한다.
+  visionStatus = 502;
+  await page.getByLabel('음식 사진 고르기').setInputFiles({ name: 'meal.png', mimeType: 'image/png', buffer: image });
+  await page.getByText('사진 분석을 마치지 못했어요', { exact: true }).waitFor({ timeout: 40000 });
+  await page.getByRole('alert').getByText(/분석이 안 된 거예요/).waitFor();
+  await noOverflow();
+  await screenshot('vision-failure-mobile');
+  visionStatus = 200;
+  await page.getByRole('button', { name: '이 사진 다시 분석하기' }).click();
+  await page.getByText('사진 속 음식을 찾았어요', { exact: true }).waitFor();
+  assert.equal(await page.locator('.review-food-card').count(), 3);
+  assert.equal(await page.getByRole('button', { name: '이 사진 다시 분석하기' }).count(), 0);
+  await page.getByRole('button', { name: '← 다시 찍기', exact: true }).click();
   visionStatus = 503;
   await page.getByLabel('음식 사진 고르기').setInputFiles({ name: 'meal.png', mimeType: 'image/png', buffer: image });
   await page.getByRole('button', { name: '기다리지 않고 이름 입력하기' }).click();
