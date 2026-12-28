@@ -55,6 +55,8 @@ export async function onRequestPost({ request, env }) {
         response_format: { type: 'json_object' },
       });
       outputText = extractWorkersAiText(result);
+      // 예외 없이 빈 글만 온 경우도 "음식 없음"이 아니라 분석 실패다.
+      if (!outputText.trim()) { outputText = ''; aiError = new Error('vision_empty_response'); }
       provider = 'cloudflare-gemma-fast';
     } catch (error) {
       quotaExceeded = quotaExceeded || isAiQuotaError(error);

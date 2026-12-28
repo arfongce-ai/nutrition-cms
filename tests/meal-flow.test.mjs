@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getMacroBreakdown, layoutFoodLabels, normalizeFoodPosition, scaleHistoryItem } from '../src/services/mealPresentation.js';
 import { onRequestPost } from '../functions/api/vision-analyze.js';
+import { readVisionFailure } from '../src/services/visionFailure.js';
 
 test('macronutrient energy ratios total 100 even when package calories differ', () => {
   const ratios = getMacroBreakdown({ calories: 900, carb: 40, protein: 20, fat: 10 });
@@ -83,6 +84,29 @@ test('a Cloudflare AI call that throws (non-quota) with no OpenAI fallback is re
   assert.equal(result.code, 'vision_provider_error');
 });
 
+
+test('an empty AI reply is reported as a failure, not as a photo without food', async () => {
+  for (const reply of [{}, { response: '' }, { response: '  ' }]) {
+    const response = await onRequestPost({ request: request(), env: { AI: { run: async () => reply } } });
+    assert.equal(response.status, 502);
+    assert.equal((await response.json()).code, 'vision_provider_error');
+  }
+});
+
+test('a photo the AI read but found no food in still succeeds with an empty list', async () => {
+  const response = await onRequestPost({ request: request(), env: { AI: { run: async () => ({ response: '{"foods":[]}' }) } } });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(readVisionFailure(response.status, result), null);
+});
+
+test('client tells apart quota, setup and temporary vision failures', () => {
+  assert.equal(readVisionFailure(429, { ok: false }).kind, 'quota');
+  assert.equal(readVisionFailure(429, { ok: false }).canRetry, false);
+  assert.equal(readVisionFailure(503, { ok: false, code: 'vision_not_configured' }).kind, 'unavailable');
+  assert.equal(readVisionFailure(502, { ok: false, code: 'vision_provider_error' }).canRetry, true);
+  assert.equal(readVisionFailure(200, null).kind, 'failed');
+});
 
 test('vision parse failure is separated from no-food', async () => {
   const AI = { run: async () => ({ response: '음식인 것 같아요' }) };

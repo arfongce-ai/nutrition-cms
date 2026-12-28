@@ -27,6 +27,7 @@ import { isNonEdibleFoodName, rankFoodCandidates } from './services/foodMatching
 import { CUSTOM_FOOD_UNITS, deleteCustomFood, listCustomFoods, saveCustomFood, searchCustomFoods, toCustomFoodCandidate } from './services/customFoodStore';
 import { sendRecognitionEvents } from './services/recognitionEventSync';
 import { getPhotoConsent, setPhotoConsent } from './services/photoConsent';
+import { createVisionFailure, readVisionFailure } from './services/visionFailure';
 
 const PROFILE_KEY = 'nutritionCameraProfile.v2';
 const CAMERA_PERMISSION_KEY = 'nutritionCameraPermission.v1';
@@ -593,6 +594,8 @@ export default function App() {
     };
     setCaptured({
       photo,
+      analysisRun,
+      visionFailure: null,
       eatenAt: timing.dateTime || localDateTime(),
       mealType: timing.mealType || mealTypeAt(new Date()),
       timeSource: timing.timeSource || 'capture',
@@ -607,11 +610,12 @@ export default function App() {
     setSaveState('');
 
     const canSkipVision = Boolean(barcodeFood) || isTrustedLocalRecognition(scan.food, scan.facts);
-    const [fastDetected, visionFoods] = await Promise.all([
+    const [fastDetected, vision] = await Promise.all([
       resolveWithin(readNutritionTextFastFromImage(photo), FAST_OCR_TIMEOUT_MS, { status: 'manual', text: '' }),
-      canSkipVision ? Promise.resolve([]) : resolveWithin(recognizeFoodsWithVision(photo), CAPTURE_VISION_TIMEOUT_MS, []),
+      canSkipVision ? Promise.resolve({ foods: [], failure: null }) : resolveWithin(recognizeFoodsWithVision(photo), CAPTURE_VISION_TIMEOUT_MS, { foods: [], failure: createVisionFailure('timeout') }),
     ]);
     if (analysisRun !== analysisRunRef.current) return;
+    const visionFoods = vision.foods;
     let detected = fastDetected;
     const fastFacts = detected.text ? parseNutritionText(detected.text) : {};
     const needsPrecisionOcr = !visionFoods.length && !barcodeFood && !scan.food && !hasReadableNutritionFacts(fastFacts);
@@ -648,6 +652,7 @@ export default function App() {
 
       return {
         ...current,
+        visionFailure: vision.failure,
         foods: nextFoods,
         analysisStatus: hasAnalysisResult ? 'searching-references' : 'failed',
         ocrStatus: hasParsedFacts ? 'detected' : detected.text ? 'text-detected' : hasReadableNutritionFacts(current.facts) ? 'detected' : detected.status,
@@ -683,13 +688,26 @@ export default function App() {
     }
   }
 
+  // 분석이 실패한 사진을 다시 찍지 않고, 먹은 시간·끼니도 그대로 둔 채 한 번 더 분석한다.
+  function handleRetryRecognition() {
+    if (!captured?.photo) return;
+    handleShoot(captured.photo, {
+      dateTime: captured.eatenAt,
+      mealType: captured.mealType,
+      timeSource: captured.timeSource,
+      timeConfirmed: captured.timeConfirmed,
+    });
+  }
+
   async function handleAnalyzeFoodRegion({ xRatio, yRatio }) {
     if (!captured?.photo) return { status: 'error' };
     const analysisRun = analysisRunRef.current;
     try {
       const crop = await cropPhotoAroundPoint(captured.photo, xRatio, yRatio);
-      const detectedFoods = (await recognizeFoodsWithVision(crop.photo)).map((food) => ({ ...food, position: food.position ? { x: crop.x + food.position.x * crop.width, y: crop.y + food.position.y * crop.height } : { x: xRatio, y: yRatio } }));
+      const vision = await recognizeFoodsWithVision(crop.photo);
       if (analysisRun !== analysisRunRef.current) return { status: 'cancelled' };
+      if (vision.failure) return { status: 'unavailable' };
+      const detectedFoods = vision.foods.map((food) => ({ ...food, position: food.position ? { x: crop.x + food.position.x * crop.width, y: crop.y + food.position.y * crop.height } : { x: xRatio, y: yRatio } }));
       const regionFoods = detectedFoods.length
         ? detectedFoods
         : [{
@@ -1204,11 +1222,13 @@ export default function App() {
         </section>
       ) : ['analyzing', 'searching-references', 'review'].includes(captured.analysisStatus) ? (
         <FoodReferenceReview
+          key={captured.analysisRun}
           captured={captured}
           loading={captured.analysisStatus !== 'review'}
           onBack={handleRetake}
           onConfirm={confirmFoodReferences}
           onAnalyzeRegion={handleAnalyzeFoodRegion}
+          onRetryRecognition={handleRetryRecognition}
           onManualFallback={switchToManualFoodSearch}
         />
       ) : (
@@ -1277,7 +1297,7 @@ export default function App() {
   );
 }
 
-function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRegion, onManualFallback }) {
+function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRegion, onRetryRecognition, onManualFallback }) {
   const [extraGroups, setExtraGroups] = useState([]);
   const [omitted, setOmitted] = useState([]);
   const [selectedIds, setSelectedIds] = useState({});
@@ -1344,15 +1364,17 @@ function FoodReferenceReview({ captured, loading, onBack, onConfirm, onAnalyzeRe
     setExtraGroups((current) => [...current, { id, detectedFood: { ...createEmptyFoodItem(), name: '추가할 음식', grams: '100' }, candidates: [], images: [] }]);
     requestAnimationFrame(() => document.getElementById('review-' + id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   }
+  const visionFailure = loading ? null : captured.visionFailure;
   return (
     <section className="meal-screen">
       <div className="meal-page">
         <header className="meal-header"><button type="button" className="meal-back" onClick={onBack}>← 다시 찍기</button><span className="meal-brand">한끼코치 · 식사 기록</span></header>
         <MealSteps step={2} />
-        <div className="meal-page-title"><p>사진 속 음식을 찾았어요</p><h1>{loading ? '무슨 음식인지 살펴볼게요' : '음식과 양이 맞나요?'}</h1><p>{loading ? '잠깐만 기다려 주세요.' : '이름이 다르면 바꾸고, 먹은 양을 골라주세요.'}</p></div>
+        <div className="meal-page-title"><p>{loading ? '사진을 분석하고 있어요' : visionFailure ? '사진 분석을 마치지 못했어요' : '사진 속 음식을 찾았어요'}</p><h1>{loading ? '무슨 음식인지 살펴볼게요' : '음식과 양이 맞나요?'}</h1><p>{loading ? '잠깐만 기다려 주세요.' : '이름이 다르면 바꾸고, 먹은 양을 골라주세요.'}</p></div>
+        {visionFailure ? <div className="meal-notice" role="alert"><p>{visionFailure.message}</p>{visionFailure.canRetry ? <button type="button" className="meal-secondary" onClick={onRetryRecognition}>이 사진 다시 분석하기</button> : null}</div> : null}
         <MealPhoto src={captured.photo} foods={photoFoods} busy={loading || regionScanState === 'analyzing'} onFoodClick={(food) => document.getElementById('review-' + food.id)?.scrollIntoView({ block: 'start', behavior: 'smooth' })} onPosition={!loading ? (id, position) => setPositions((current) => ({ ...current, [id]: position })) : undefined} onImageClick={tapRegion} />
         {!loading ? <p className="meal-hint">이름표를 누르면 그 음식으로 이동해요. 놓친 음식은 사진에서 눌러주세요.</p> : null}
-        {regionScanState !== 'idle' ? <p className="meal-notice" role="status">{({ analyzing: '누른 음식을 다시 찾고 있어요…', found: '음식을 추가했어요. 아래에서 확인해 주세요.', duplicate: '이미 목록에 있는 음식이에요.', manual: '이름을 직접 입력할 수 있게 칸을 추가했어요.', error: '찾지 못했어요. 아래 음식 추가 버튼을 눌러주세요.' })[regionScanState]}</p> : null}
+        {regionScanState !== 'idle' ? <p className="meal-notice" role="status">{({ analyzing: '누른 음식을 다시 찾고 있어요…', found: '음식을 추가했어요. 아래에서 확인해 주세요.', duplicate: '이미 목록에 있는 음식이에요.', manual: '이름을 직접 입력할 수 있게 칸을 추가했어요.', unavailable: '지금은 사진 분석이 안 돼요. 잠시 후 다시 누르거나 아래 음식 추가 버튼을 눌러주세요.', error: '찾지 못했어요. 아래 음식 추가 버튼을 눌러주세요.' })[regionScanState]}</p> : null}
         {loading ? <div className="meal-card" role="status"><p>사진에서 음식 이름과 양을 확인하고 있어요.</p><button type="button" className="meal-secondary" onClick={onManualFallback}>기다리지 않고 이름 입력하기</button></div> : <>
           <div className="meal-review-summary"><div><span>고른 음식 {selections.filter((selection) => selection.candidate).length}개</span><strong>약 {selections.some((selection) => selection.candidate) ? Math.round(total).toLocaleString('ko-KR') : '—'} <small>kcal</small></strong></div><p>고른 음식만 더한 예상값이에요. 먹은 양을 확인해 주세요.</p></div>
           {groups.map((group, index) => {
@@ -3851,9 +3873,10 @@ async function recognizeFoodsWithVision(photo) {
       body: JSON.stringify({ image }),
     }, CAPTURE_VISION_TIMEOUT_MS);
     const result = await response.json().catch(() => null);
-    if (!response.ok) {
-      if (response.status === 429 || result?.code === 'ai_free_quota_exceeded') showAiQuotaWarning();
-      return [];
+    const failure = readVisionFailure(response.status, result);
+    if (failure) {
+      if (failure.kind === 'quota') showAiQuotaWarning();
+      return { foods: [], failure };
     }
 
     // 2026-11-14: 서버(functions/api/vision-analyze.js)와 같은 기준(0.4)으로 낮춤 — 모든 후보는
@@ -3862,10 +3885,11 @@ async function recognizeFoodsWithVision(photo) {
     const recognitions = (Array.isArray(result?.foods) ? result.foods : []).filter(
       (recognition) => recognition?.name && !isNonEdibleFoodName(recognition.name) && Number(recognition.confidence || 0) >= 0.4,
     );
-    return await Promise.all(recognitions.map((recognition) => createVisionFoodItem(recognition, result?.provider)));
+    const foods = await Promise.all(recognitions.map((recognition) => createVisionFoodItem(recognition, result?.provider)));
+    return { foods, failure: null };
   } catch (error) {
     console.warn('Vision recognition unavailable', error);
-    return [];
+    return { foods: [], failure: createVisionFailure(error?.name === 'AbortError' ? 'timeout' : 'failed') };
   }
 }
 
