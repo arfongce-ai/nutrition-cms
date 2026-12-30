@@ -14,7 +14,7 @@
 const STORAGE_KEY = 'nutritionCmsLink.v1';
 
 // 기본값은 실제 운영 CMS 주소. 로컬 개발 시 .env의 VITE_CMS_API_BASE로 덮어쓸 수 있음.
-export const CMS_API_BASE = (import.meta.env.VITE_CMS_API_BASE || 'https://momgagym-cms2.pages.dev').replace(/\/$/, '');
+export const CMS_API_BASE = (import.meta.env?.VITE_CMS_API_BASE || 'https://momgagym-cms2.pages.dev').replace(/\/$/, '');
 
 export function getConnection() {
   try {
@@ -26,6 +26,12 @@ export function getConnection() {
   } catch {
     return null;
   }
+}
+
+/** 한끼코치 자체 API(vision 등)에 붙일 인증 헤더. 연결이 없으면 빈 객체. */
+export function getAuthHeaders() {
+  const connection = getConnection();
+  return connection ? { Authorization: `Bearer ${connection.connectionToken}` } : {};
 }
 
 function saveConnection(connection) {

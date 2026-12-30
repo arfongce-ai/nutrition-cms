@@ -1,5 +1,7 @@
 // 익명 인식 데이터 전송 (2026-12-20)
 // 사진·회원 이름·식별자는 보내지 않는다. 실패해도 기록 흐름을 막지 않는다.
+// 서버가 무인증 오염을 막도록 연결토큰을 헤더로만 보낸다(저장 안 함).
+import { getAuthHeaders } from './nutritionLink.js';
 
 export function buildRecognitionEventPayload(foods = [], customFoods = []) {
   const events = (Array.isArray(foods) ? foods : [])
@@ -34,7 +36,7 @@ export async function sendRecognitionEvents(foods = [], customFoods = [], fetchI
   try {
     const response = await fetchImpl('/api/recognition-events', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(payload),
       keepalive: true,
     });

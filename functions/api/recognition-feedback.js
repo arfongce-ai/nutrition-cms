@@ -1,8 +1,10 @@
+import { verifyMemberConnection } from '../_shared/memberAuth.js';
+
 const headers = {
   'content-type': 'application/json; charset=utf-8',
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'POST, OPTIONS',
-  'access-control-allow-headers': 'content-type',
+  'access-control-allow-headers': 'content-type, authorization',
 };
 
 const MAX_IMAGE_BYTES = 400_000;
@@ -12,6 +14,8 @@ export async function onRequestOptions() {
 }
 
 export async function onRequestPost({ request, env }) {
+  const auth = await verifyMemberConnection(request, env);
+  if (!auth.ok) return respond({ ok: false, code: auth.code, message: auth.message }, auth.status);
   if (!env.NUTRITION_DB) return respond({ ok: false, message: '학습 DB가 연결되지 않았습니다.' }, 503);
 
   let body;

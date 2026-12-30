@@ -1,8 +1,10 @@
+import { verifyMemberConnection } from '../_shared/memberAuth.js';
+
 const jsonHeaders = {
   'content-type': 'application/json; charset=utf-8',
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'POST, OPTIONS',
-  'access-control-allow-headers': 'content-type',
+  'access-control-allow-headers': 'content-type, authorization',
 };
 
 export function onRequestOptions() {
@@ -10,6 +12,8 @@ export function onRequestOptions() {
 }
 
 export async function onRequestPost({ request, env }) {
+  const auth = await verifyMemberConnection(request, env);
+  if (!auth.ok) return json({ ok: false, code: auth.code, message: auth.message }, auth.status);
   if (!env.AI && !env.OPENAI_API_KEY) {
     return json({ ok: false, code: 'vision_not_configured', message: '비전 분석 키가 설정되지 않았습니다.' }, 503);
   }

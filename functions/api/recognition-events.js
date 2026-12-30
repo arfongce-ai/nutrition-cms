@@ -5,11 +5,13 @@
 // 테이블이 아직 운영 DB에 없으면(마이그레이션 0003 미적용) 202로 응답해
 // 앱 기록 흐름을 막지 않는다. 운영 적용은 별도 승인 후에만 한다.
 
+import { verifyMemberConnection } from '../_shared/memberAuth.js';
+
 const headers = {
   'content-type': 'application/json; charset=utf-8',
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'POST, OPTIONS',
-  'access-control-allow-headers': 'content-type',
+  'access-control-allow-headers': 'content-type, authorization',
 };
 
 const SOURCE_KINDS = ['photo', 'search', 'custom', 'manual', 'barcode', 'unknown'];
@@ -75,6 +77,9 @@ export function summarizeRecognitionEvents(events = []) {
 }
 
 export async function onRequestPost({ request, env }) {
+  // 인증만 확인하고 식별자는 저장하지 않는다(익명 수집 원칙 유지).
+  const auth = await verifyMemberConnection(request, env);
+  if (!auth.ok) return respond({ ok: false, code: auth.code, message: auth.message }, auth.status);
   let body;
   try {
     body = await request.json();

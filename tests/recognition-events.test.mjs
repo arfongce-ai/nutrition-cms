@@ -25,12 +25,16 @@ test('수정률 요약', () => {
 });
 
 test('테이블 미적용이면 202 migration_pending으로 앱을 막지 않는다', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
+  try {
   const request = new Request('https://example.test/api/recognition-events', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer test-token' },
     body: JSON.stringify({ events: [{ recognizedName: '김치', confirmedName: '김치' }] }),
   });
   const env = { NUTRITION_DB: { prepare() { return { bind() { return { async run() { throw new Error('no such table'); } }; } }; } } };
   const response = await onRequestPost({ request, env });
   assert.equal(response.status, 202);
   assert.equal((await response.json()).code, 'migration_pending');
+  } finally { globalThis.fetch = originalFetch; }
 });
