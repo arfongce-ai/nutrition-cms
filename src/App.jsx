@@ -14,7 +14,7 @@ import { recordRecognitionCorrection, recordRecognitionObservation, recordRecogn
 import { assessMeasurementConfidence, TRUST_TIER_LABEL } from './services/measurementConfidence';
 import { detectBarcodeFromCanvas } from './services/barcodeScanner';
 import FeedbackSheet from './FeedbackSheet.jsx';
-import { getConnection, disconnect as disconnectFromCms } from './services/nutritionLink';
+import { getConnection, getAuthHeaders, disconnect as disconnectFromCms } from './services/nutritionLink';
 import { getVoiceUnitDefaultGrams, parseVoiceMealFoods } from './services/voiceMealParser';
 import { MealSteps, MealPhoto, MacroBar, DailyBudget, FoodNutritionCard, EatingOrder, foodColors, PortionPicker, FoodEvidence } from './components/MealPresentation';
 import { normalizeFoodPosition, scaleHistoryItem } from './services/mealPresentation';
@@ -3869,7 +3869,7 @@ async function recognizeFoodsWithVision(photo) {
     const image = await prepareVisionImage(photo);
     const response = await fetchWithTimeout('/api/vision-analyze', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ image }),
     }, CAPTURE_VISION_TIMEOUT_MS);
     const result = await response.json().catch(() => null);
@@ -4219,7 +4219,7 @@ async function saveRecognitionFeedback(captured, selections) {
 
   const response = await fetch('/api/recognition-feedback', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({
       consent: true,
       image,
