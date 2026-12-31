@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import AppGate from './AppGate.jsx';
 import { watchForAppUpdate } from './services/appUpdate.js';
+import { reloadOnServiceWorkerUpdate } from './services/serviceWorkerReload.js';
 import './styles/index.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
@@ -18,14 +19,9 @@ if (import.meta.env.PROD) {
 }
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
-    let refreshing = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return;
-      refreshing = true;
-      window.location.reload();
-    });
+  reloadOnServiceWorkerUpdate(navigator.serviceWorker, () => window.location.reload());
 
+  window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')
       .then((registration) => {
